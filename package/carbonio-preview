@@ -81,7 +81,6 @@ service-discover service-token prune-legacy --service carbonio-preview --policy 
 
 # Limit token visibility as much as possible
 export -n CONSUL_HTTP_TOKEN
-rc=$?
 cat << 'EOF'
 
 Sidecar Config (overridable by /etc/zextras/service-discover/carbonio-preview.env, apply with carbonio-preview setup)
@@ -94,4 +93,3 @@ Sidecar Config (overridable by /etc/zextras/service-discover/carbonio-preview.en
 └────────────────┴─────────┘
 
 EOF
-exit "${rc}"
