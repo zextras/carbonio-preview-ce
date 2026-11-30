@@ -1,3 +1,9 @@
+## [4.1.7](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.6...v4.1.7) (2026-11-30)
+
+### Bug Fixes
+
+* [CO-4921] render the service-discover hcl from a packaged template ([#223](https://github.com/zextras/carbonio-preview-ce/issues/223)) ([cbf44e8](https://github.com/zextras/carbonio-preview-ce/commit/cbf44e81aecee15f9838e114b495280170180d5d))
+
 ## [4.1.6](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.5...v4.1.6) (2026-11-30)
 
 ## [4.1.5](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.4...v4.1.5) (2026-11-26)
