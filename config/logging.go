@@ -39,6 +39,7 @@ func installHandler() {
 //
 // An empty string returns (Info, nil).
 // Any other value returns an error naming the rejected value.
+// Use checkLogLevel to also name where the value came from.
 func parseLogLevel(raw string) (slog.Level, error) {
 	if raw == "" {
 		return slog.LevelInfo, nil
@@ -57,7 +58,7 @@ func parseLogLevel(raw string) (slog.Level, error) {
 		return slog.LevelError, nil
 	default:
 		return slog.LevelInfo, fmt.Errorf(
-			"config: log level (PREVIEW_LOG_LEVEL or log.level in config.properties) has invalid value %q; accepted: debug, info, warning, warn, error, critical",
+			"config: invalid log level %q; accepted: debug, info, warning, warn, error, critical",
 			raw,
 		)
 	}
@@ -70,14 +71,25 @@ const LogLevelEnv = "PREVIEW_LOG_LEVEL"
 // logLevelKey is the registry key of the log level in config.properties.
 const logLevelKey = "log.level"
 
-// resolveLogLevel returns the raw log level string: env LogLevelEnv, then the
-// config.properties value, then the registry default.
-func resolveLogLevel(fileValue string) string {
+// resolveLogLevel returns the raw log level string and a description of where
+// it came from: env LogLevelEnv, then the config.properties value, then the
+// registry default.
+func resolveLogLevel(fileValue, propPath string) (value, source string) {
 	if v := os.Getenv(LogLevelEnv); v != "" {
-		return v
+		return v, LogLevelEnv
 	}
 	if fileValue != "" {
-		return fileValue
+		return fileValue, logLevelKey + " in " + propPath
 	}
-	return registeredKeyMap(NamespaceRuntime)[logLevelKey].Default
+	return registeredKeyMap(NamespaceRuntime)[logLevelKey].Default, "default " + logLevelKey
+}
+
+// checkLogLevel parses the winning log level value; an invalid one is an error
+// that names its source.
+func checkLogLevel(value, source string) (slog.Level, error) {
+	level, err := parseLogLevel(value)
+	if err != nil {
+		return level, fmt.Errorf("%w (from %s)", err, source)
+	}
+	return level, nil
 }

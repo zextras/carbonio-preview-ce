@@ -32,9 +32,13 @@ type Resolved struct {
 	// env + registry defaults).
 	Application FrozenMap
 
-	// LogLevel is the raw log level string (env > config.properties > default),
-	// not yet validated.
+	// LogLevel is the raw log level string (env > config.properties > default).
+	// Resolve has already validated it.
 	LogLevel string
+
+	// LogLevelSource names where LogLevel came from: the environment variable,
+	// "log.level in <config.properties path>" or the registry default.
+	LogLevelSource string
 }
 
 // Resolve loads the networking properties file from the canonical path
@@ -105,10 +109,16 @@ func resolveWith(propPath string) (Resolved, error) {
 		"app_keys", len(appMap),
 	)
 
+	logLevel, logLevelSource := resolveLogLevel(runtimeValues[logLevelKey], propPath)
+	if _, err := checkLogLevel(logLevel, logLevelSource); err != nil {
+		return Resolved{}, err
+	}
+
 	return Resolved{
-		Networking:  FrozenMap{m: netMap},
-		Application: FrozenMap{m: appMap},
-		LogLevel:    resolveLogLevel(runtimeValues[logLevelKey]),
+		Networking:     FrozenMap{m: netMap},
+		Application:    FrozenMap{m: appMap},
+		LogLevel:       logLevel,
+		LogLevelSource: logLevelSource,
 	}, nil
 }
 

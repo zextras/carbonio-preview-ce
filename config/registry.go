@@ -248,7 +248,7 @@ func registerCEKeys() {
 			Key:         "log.level",
 			Namespace:   NamespaceRuntime,
 			Default:     "INFO",
-			Description: "Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value is ignored with a warning.",
+			Description: "Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value stops the service at startup, whether it comes from config.properties or from PREVIEW_LOG_LEVEL.",
 		},
 	}
 

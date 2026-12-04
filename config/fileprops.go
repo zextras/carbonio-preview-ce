@@ -22,11 +22,6 @@ func ignoredFileKeyWarning(key, value string) string {
 		return ""
 	}
 	if _, ok := registeredKeyMap(NamespaceRuntime)[key]; ok {
-		if key == logLevelKey {
-			if _, err := parseLogLevel(value); err != nil {
-				return "'" + key + "' in config.properties is ignored: '" + value + "' is not a valid log level"
-			}
-		}
 		return ""
 	}
 	reason := "it is not a declared key of " + ServiceName + "; check the spelling against docs/configs.md"

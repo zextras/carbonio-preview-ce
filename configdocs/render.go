@@ -222,7 +222,7 @@ func appendLogging(sb *strings.Builder, d Docs, runtime SectionDoc) {
 
 	sb.WriteString("#### Logging\n\n")
 	appendMdTable(sb, runtime)
-	sb.WriteString("The environment variable `" + envVar + "` takes precedence over `log.level`; an invalid `" + envVar + "` stops the service at startup.\n\n")
+	sb.WriteString("The environment variable `" + envVar + "` takes precedence over `log.level`. An invalid value stops the service at startup, whichever of the two it comes from; only the value that wins is checked.\n\n")
 	sb.WriteString("Logs go to stderr and are collected by journald: `journalctl -u " + d.ServiceName + "`.\n\n")
 	sb.WriteString("To set the level through the environment variable instead, create a separately named systemd drop-in, `" + dropIn + "`:\n\n")
 	sb.WriteString("```ini\n[Service]\nEnvironment=" + envVar + "=DEBUG\n```\n\n")

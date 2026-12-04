@@ -327,7 +327,7 @@ func Load() error {
 
 	// ── Log level (PREVIEW_LOG_LEVEL > config.properties log.level > INFO) ───
 	// Invalid → fail-fast.
-	logLevel, err := parseLogLevel(r.LogLevel)
+	logLevel, err := checkLogLevel(r.LogLevel, r.LogLevelSource)
 	if err != nil {
 		return err
 	}
