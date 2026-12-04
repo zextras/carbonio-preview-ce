@@ -79,6 +79,9 @@ func ParsePattern(p string) (*Pattern, error) {
 		}
 		conv := p[i]
 		i++
+		if conv != 'd' && i < len(p) && p[i] == '{' {
+			return nil, fmt.Errorf("conversion %%%c does not take a {...} argument in pattern %q; supported: %s", conv, p, SupportedConversions)
+		}
 		seg := segment{width: width, left: left}
 		switch conv {
 		case '%':
@@ -203,6 +206,9 @@ func parseDatePattern(dp string) ([]dateToken, error) {
 		case 'S':
 			kind = dtMilli
 		default:
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				return nil, fmt.Errorf("unsupported letter %q in date pattern %q; supported: y, M, d, H, m, s, S", c, dp)
+			}
 			lit.WriteByte(c)
 			i++
 			continue
@@ -212,6 +218,9 @@ func parseDatePattern(dp string) ([]dateToken, error) {
 			j++
 		}
 		n := j - i
+		if c == 'M' && n >= 3 {
+			return nil, fmt.Errorf("unsupported letter %q repeated %d times (month names) in date pattern %q; supported: y, M, d, H, m, s, S", c, n, dp)
+		}
 		if kind == dtYear4 && n == 2 {
 			kind = dtYear2
 		}
@@ -285,6 +294,10 @@ func shortHostName() string {
 	return h
 }
 
+var lineEscaper = strings.NewReplacer("\r", `\r`, "\n", `\n`)
+
+func escapeLine(s string) string { return lineEscaper.Replace(s) }
+
 func pad(s string, width int, left bool) string {
 	n := width - len([]rune(s))
 	if n <= 0 {
@@ -306,13 +319,15 @@ func (p *Pattern) Format(r slog.Record, attrs string) string {
 			sb.WriteString(s.text)
 			continue
 		case segDate:
-			v = formatDate(s.date, r.Time)
+			if !r.Time.IsZero() {
+				v = formatDate(s.date, r.Time)
+			}
 		case segLevel:
 			v = LevelName(r.Level)
 		case segCaller:
 			v = callerPackage(r.PC)
 		case segMessage:
-			v = r.Message + attrs
+			v = escapeLine(r.Message) + attrs
 		case segShortHost:
 			v = shortHostName()
 		case segHost:

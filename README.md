@@ -27,7 +27,7 @@ Logging is configured like the Java Carbonio services, with the same keys minus 
 - Levels (case-insensitive): `OFF`, `FATAL`, `ERROR`, `WARN`, `INFO`, `DEBUG`, `TRACE`, `ALL`; the older `warning` and `critical` (= `ERROR`) are still accepted.
 - Formats support these conversions: `%d` or `%d{...}` (`yyyy`, `yy`, `MM`, `dd`, `HH`, `mm`, `ss`, `SSS`; `'...'` quotes literal text), `%p` level, `%c` calling package, `%s` and `%m` message with its attributes, `%h` short host name, `%H` host name, `%N` process name, `%i` pid, `%n` newline, `%%`; `%-5p` and `%5p` set a minimum width. Any other conversion is rejected at startup.
 - The console output goes to stderr (`journalctl -u carbonio-preview`). The file is created with mode 0640, parent directories included, and appended to.
-- When the file would exceed `log.file.rotation.max-file-size` (an integer with an optional `K`, `M`, `G` or `T` suffix), it is rotated to `preview.log.1`; older backups shift to `preview.log.2` ... `preview.log.N`, N being `max-backup-index`. With 0 backups the file is truncated.
+- When the file would exceed `log.file.rotation.max-file-size` (an integer with an optional `K`, `M`, `G` or `T` suffix), it is rotated to `preview.log.1`; older backups shift to `preview.log.2` ... `preview.log.N`, N being `max-backup-index`. With 0 backups the file is never rotated and keeps growing.
 
 [contributors-badge]: https://img.shields.io/github/contributors/zextras/carbonio-preview-ce "Contributors"
 [contributors]: https://github.com/zextras/carbonio-preview-ce/graphs/contributors "Contributors"

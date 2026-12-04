@@ -6,6 +6,7 @@ package logging
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -44,35 +45,38 @@ func ParseSize(raw string) (int64, error) {
 	return n * mult, nil
 }
 
+// rotationErrors receives the rotation failures, one line each.
+var rotationErrors io.Writer = os.Stderr
+
 // RotatingFile is an append-only log file rotated by size like the JBoss
 // SizeRotatingFileHandler: path.1 is the newest backup, path.N the oldest.
+// With no backups it is never rotated. A failed rotation step is reported and
+// writing continues; a failed reopen is retried on the next Write.
 type RotatingFile struct {
 	path    string
 	maxSize int64
 	backups int
 
-	mu   sync.Mutex
-	f    *os.File
-	size int64
+	mu     sync.Mutex
+	f      *os.File
+	size   int64
+	closed bool
 }
 
 // OpenRotatingFile creates the parent directories (0755) and opens path for append (0640).
 func OpenRotatingFile(path string, maxSize int64, backups int) (*RotatingFile, error) {
 	rf := &RotatingFile{path: path, maxSize: maxSize, backups: backups}
-	if err := rf.open(false); err != nil {
+	if err := rf.open(); err != nil {
 		return nil, err
 	}
 	return rf, nil
 }
 
-func (r *RotatingFile) open(truncate bool) error {
+func (r *RotatingFile) open() error {
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o755); err != nil {
 		return fmt.Errorf("cannot create the directory of log file %q: %w", r.path, err)
 	}
 	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND
-	if truncate {
-		flags |= os.O_TRUNC
-	}
 	f, err := os.OpenFile(r.path, flags, 0o640)
 	if err != nil {
 		return fmt.Errorf("cannot open log file %q: %w", r.path, err)
@@ -89,10 +93,15 @@ func (r *RotatingFile) open(truncate bool) error {
 func (r *RotatingFile) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.f == nil {
+	if r.closed {
 		return 0, os.ErrClosed
 	}
-	if r.size > 0 && r.size+int64(len(p)) > r.maxSize {
+	if r.f == nil {
+		if err := r.open(); err != nil {
+			return 0, err
+		}
+	}
+	if r.backups > 0 && r.size > 0 && r.size+int64(len(p)) > r.maxSize {
 		if err := r.rotate(); err != nil {
 			return 0, err
 		}
@@ -103,22 +112,23 @@ func (r *RotatingFile) Write(p []byte) (int, error) {
 }
 
 func (r *RotatingFile) rotate() error {
-	if err := r.f.Close(); err != nil {
-		return err
-	}
+	_ = r.f.Close()
 	r.f = nil
-	if r.backups == 0 {
-		return r.open(true)
-	}
 	for i := r.backups - 1; i >= 1; i-- {
-		if err := os.Rename(r.backupName(i), r.backupName(i+1)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+		r.rename(r.backupName(i), r.backupName(i+1))
 	}
-	if err := os.Rename(r.path, r.backupName(1)); err != nil && !os.IsNotExist(err) {
+	r.rename(r.path, r.backupName(1))
+	if err := r.open(); err != nil {
+		fmt.Fprintf(rotationErrors, "log rotation of %s: %v\n", r.path, err)
 		return err
 	}
-	return r.open(false)
+	return nil
+}
+
+func (r *RotatingFile) rename(from, to string) {
+	if err := os.Rename(from, to); err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(rotationErrors, "log rotation of %s: %v\n", r.path, err)
+	}
 }
 
 func (r *RotatingFile) backupName(i int) string {
@@ -129,6 +139,7 @@ func (r *RotatingFile) backupName(i int) string {
 func (r *RotatingFile) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
 	if r.f == nil {
 		return nil
 	}

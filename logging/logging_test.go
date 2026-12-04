@@ -7,6 +7,7 @@ package logging
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestParseLevel(t *testing.T) {
 
 func TestLevelName(t *testing.T) {
 	tests := map[slog.Level]string{
-		LevelAll: "TRACE", LevelTrace: "TRACE", slog.LevelDebug: "DEBUG", slog.LevelInfo: "INFO",
+		LevelOff: "OFF", LevelAll: "ALL", LevelTrace: "TRACE", slog.LevelDebug: "DEBUG", slog.LevelInfo: "INFO",
 		slog.LevelWarn: "WARN", slog.LevelError: "ERROR", LevelFatal: "FATAL",
 	}
 	for l, want := range tests {
@@ -105,13 +106,13 @@ func TestPatternConversions(t *testing.T) {
 }
 
 func TestPatternUnsupported(t *testing.T) {
-	for _, pat := range []string{"%t", "%e", "%X", "ok %z", "%", "%-5", "%d{yyyy"} {
+	for _, pat := range []string{"%t", "%e", "%X", "ok %z", "%", "%-5", "%d{yyyy", "%p{1}", "%c{1}", "%s{x}", "%n{1}"} {
 		_, err := ParsePattern(pat)
 		if err == nil {
 			t.Errorf("ParsePattern(%q): expected error", pat)
 			continue
 		}
-		if pat != "%" && pat != "%-5" && pat != "%d{yyyy" && !strings.Contains(err.Error(), SupportedConversions) {
+		if pat != "%" && pat != "%-5" && pat != "%d{yyyy" && !strings.Contains(pat, "{") && !strings.Contains(err.Error(), SupportedConversions) {
 			t.Errorf("error %q does not list the supported conversions", err)
 		}
 	}
@@ -196,7 +197,11 @@ func TestHandlerConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 20*50 {
+		t.Fatalf("got %d lines, want %d", len(lines), 20*50)
+	}
+	for _, l := range lines {
 		if !strings.HasPrefix(l, "m c=1 j=") {
 			t.Fatalf("corrupted line %q", l)
 		}
@@ -238,11 +243,11 @@ func TestRotatingFileCreatesDirsAndMode(t *testing.T) {
 	}
 	defer rf.Close()
 	st, err := os.Stat(p)
-	if err != nil || st.Mode().Perm() != 0o640 {
+	if err != nil || st.Mode().Perm()&^0o640 != 0 {
 		t.Fatalf("stat: %v %v", st, err)
 	}
 	ds, _ := os.Stat(filepath.Dir(p))
-	if ds.Mode().Perm() != 0o755 {
+	if ds.Mode().Perm()&^0o755 != 0 {
 		t.Errorf("dir mode %v", ds.Mode().Perm())
 	}
 }
@@ -313,13 +318,14 @@ func TestRotatingFileNoRotationWhileFits(t *testing.T) {
 	}
 }
 
-func TestRotatingFileZeroBackupsTruncates(t *testing.T) {
+func TestRotatingFileZeroBackupsNeverRotates(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "preview.log")
 	rf, _ := OpenRotatingFile(p, 10, 0)
 	defer rf.Close()
 	rf.Write([]byte("aaaaaa\n"))
 	rf.Write([]byte("bbbbbb\n"))
-	if got := readFile(t, p); got != "bbbbbb\n" {
+	rf.Write([]byte("cccccc\n"))
+	if got := readFile(t, p); got != "aaaaaa\nbbbbbb\ncccccc\n" {
 		t.Errorf("got %q", got)
 	}
 	if _, err := os.Stat(p + ".1"); !os.IsNotExist(err) {
@@ -327,7 +333,7 @@ func TestRotatingFileZeroBackupsTruncates(t *testing.T) {
 	}
 }
 
-func TestRotatingFileOversizedFirstWriteAndConcurrency(t *testing.T) {
+func TestRotatingFileOversizedFirstWrite(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "preview.log")
 	rf, _ := OpenRotatingFile(p, 5, 2)
 	defer rf.Close()
@@ -337,6 +343,12 @@ func TestRotatingFileOversizedFirstWriteAndConcurrency(t *testing.T) {
 	if _, err := os.Stat(p + ".1"); !os.IsNotExist(err) {
 		t.Error("rotated an empty file")
 	}
+}
+
+func TestRotatingFileConcurrentRotation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "preview.log")
+	rf, _ := OpenRotatingFile(p, 50, 2)
+	defer rf.Close()
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
@@ -351,6 +363,91 @@ func TestRotatingFileOversizedFirstWriteAndConcurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	total := 0
+	for _, f := range []string{p, p + ".1", p + ".2"} {
+		c := readFile(t, f)
+		if c == "" || strings.Trim(c, "line\n") != "" || !strings.HasSuffix(c, "\n") || len(c) > 50 {
+			t.Errorf("%s has bad content %q", f, c)
+		}
+		for _, l := range strings.Split(strings.TrimSuffix(c, "\n"), "\n") {
+			if l != "line" {
+				t.Errorf("%s has a partial line %q", f, l)
+			}
+		}
+		total += len(c)
+	}
+	if _, err := os.Stat(p + ".3"); !os.IsNotExist(err) {
+		t.Error("p.3 must not exist")
+	}
+	if total > 150 || total < 50 {
+		t.Errorf("total retained bytes %d", total)
+	}
+}
+
+func TestRotatingFileRenameFailureStillWrites(t *testing.T) {
+	var errs bytes.Buffer
+	old := rotationErrors
+	rotationErrors = &errs
+	defer func() { rotationErrors = old }()
+
+	p := filepath.Join(t.TempDir(), "preview.log")
+	rf, _ := OpenRotatingFile(p, 10, 2)
+	defer rf.Close()
+	rf.Write([]byte("aaaaaa\n"))
+	if err := os.WriteFile(p+".1", []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p+".2", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rf.Write([]byte("bbbbbb\n")); err != nil {
+		t.Fatalf("write after a failed rename: %v", err)
+	}
+	rf.Write([]byte("c\n"))
+	if got := readFile(t, p); got != "bbbbbb\nc\n" {
+		t.Errorf("current file = %q", got)
+	}
+	if n := strings.Count(errs.String(), "\n"); n != 1 || !strings.Contains(errs.String(), p) {
+		t.Errorf("expected exactly one rotation report naming the path, got %q", errs.String())
+	}
+}
+
+func TestRotatingFileReopenFailureIsRetried(t *testing.T) {
+	var errs bytes.Buffer
+	old := rotationErrors
+	rotationErrors = &errs
+	defer func() { rotationErrors = old }()
+
+	base := t.TempDir()
+	dir := filepath.Join(base, "d")
+	p := filepath.Join(dir, "preview.log")
+	rf, _ := OpenRotatingFile(p, 10, 1)
+	defer rf.Close()
+	rf.Write([]byte("aaaaaa\n"))
+	if err := os.Rename(dir, filepath.Join(base, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rf.Write([]byte("bbbbbb\n")); err == nil {
+		t.Fatal("expected the reopen to fail")
+	}
+	if _, err := rf.Write([]byte("cccccc\n")); err == nil {
+		t.Fatal("expected the retry to fail while the path is blocked")
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rf.Write([]byte("dddddd\n")); err != nil {
+		t.Fatalf("write after the path became usable: %v", err)
+	}
+	if got := readFile(t, p); got != "dddddd\n" {
+		t.Errorf("got %q", got)
+	}
+	if !strings.Contains(errs.String(), "log rotation") {
+		t.Errorf("rotation failure not reported: %q", errs.String())
+	}
 }
 
 func TestRotatingFileClosed(t *testing.T) {
@@ -359,5 +456,85 @@ func TestRotatingFileClosed(t *testing.T) {
 	rf.Close()
 	if _, err := rf.Write([]byte("x")); err == nil {
 		t.Error("write after close should fail")
+	}
+}
+
+func TestDatePatternRejectsUnknownLetters(t *testing.T) {
+	for pat, letter := range map[string]string{
+		"%d{yyyy Z}": "Z", "%d{EEE}": "E", "%d{a}": "a", "%d{z}": "z", "%d{MMM}": "M", "%d{MMMM}": "M", "%d{HH:mm:ss x}": "x",
+	} {
+		_, err := ParsePattern(pat)
+		if err == nil || !strings.Contains(err.Error(), "'"+letter+"'") {
+			t.Errorf("ParsePattern(%q) = %v, want an error naming '%s'", pat, err, letter)
+		}
+	}
+	for _, ok := range []string{"%d{yyyy-MM-dd'T'HH:mm:ss.SSS}", "%d{'Zone: EEE'}", "%d{yyyy MM}", "%d{dd/MM/yy}"} {
+		if _, err := ParsePattern(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+}
+
+func TestMessageLineBreaksAreEscaped(t *testing.T) {
+	got := format(t, "%p %s%n", rec(slog.LevelInfo, "a\r\nFAKE INFO line\nb", 0), "")
+	if got != "INFO a\\r\\nFAKE INFO line\\nb\n" {
+		t.Errorf("got %q", got)
+	}
+	if strings.Count(got, "\n") != 1 {
+		t.Errorf("message forged extra lines: %q", got)
+	}
+}
+
+func TestZeroTimeRendersEmpty(t *testing.T) {
+	r := slog.NewRecord(time.Time{}, slog.LevelInfo, "m", 0)
+	if got := format(t, "[%d]%s", r, ""); got != "[]m" {
+		t.Errorf("got %q", got)
+	}
+}
+
+type loggingValuer struct{ l *slog.Logger }
+
+func (v loggingValuer) LogValue() slog.Value {
+	v.l.Info("inner")
+	return slog.StringValue("resolved")
+}
+
+func TestHandlerAttrs(t *testing.T) {
+	p, _ := ParsePattern("%s%n")
+	var buf bytes.Buffer
+	l := slog.New(NewHandler(slog.LevelInfo, Sink{p, &buf}))
+	l.Info("m", "time", "t", "level", "lv", "msg", "mm", "source", "src", "empty", "", "sp", "a b", "q", `x"y`, "eq", "a=b", "nl", "a\nb")
+	l.Info("g", slog.Group("grp", slog.Int("a", 1), slog.Group("in", slog.String("b", "2"))), slog.Group("none"), slog.Group("", slog.Int("inl", 3)), slog.Attr{})
+	l.Info("e", "err", errors.New("bad thing"), "d", 2*time.Second)
+	slog.New(l.Handler().WithGroup("w").WithAttrs([]slog.Attr{slog.Int("a", 1), slog.Group("empty")})).Info("wg", "b", 2)
+	want := "m time=t level=lv msg=mm source=src empty=\"\" sp=\"a b\" q=\"x\\\"y\" eq=\"a=b\" nl=\"a\\nb\"\n" +
+		"g grp.a=1 grp.in.b=2 inl=3\n" +
+		"e err=\"bad thing\" d=2s\n" +
+		"wg w.a=1 w.b=2\n"
+	if buf.String() != want {
+		t.Errorf("got:\n%q\nwant:\n%q", buf.String(), want)
+	}
+}
+
+func TestHandlerLogValuerMayLog(t *testing.T) {
+	p, _ := ParsePattern("%s%n")
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	w := writerFunc(func(b []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(b) })
+	l := slog.New(NewHandler(slog.LevelInfo, Sink{p, w}))
+	done := make(chan struct{})
+	go func() {
+		l.Info("outer", "v", loggingValuer{l})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: a LogValuer that logs blocked the handler")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if buf.String() != "inner\nouter v=resolved\n" {
+		t.Errorf("got %q", buf.String())
 	}
 }

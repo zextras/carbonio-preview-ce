@@ -92,13 +92,6 @@ func resolveRuntimeValue(key, fileValue, propPath string) (value, source string)
 	return registeredKeyMap(NamespaceRuntime)[key].Default, "default " + key
 }
 
-// resolveLogLevel returns the raw log level string and a description of where
-// it came from: env LogLevelEnv, then the config.properties value, then the
-// registry default.
-func resolveLogLevel(fileValue, propPath string) (value, source string) {
-	return resolveRuntimeValue(logLevelKey, fileValue, propPath)
-}
-
 // checkLogLevel parses the winning log level value; an invalid one is an error
 // that names its source.
 func checkLogLevel(value, source string) (slog.Level, error) {

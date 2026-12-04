@@ -5,13 +5,15 @@
 package logging
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"runtime"
+	"strconv"
 	"strings"
-	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 func callerPackage(pc uintptr) string {
@@ -35,48 +37,31 @@ type Sink struct {
 	Writer  io.Writer
 }
 
-type attrRenderer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (a *attrRenderer) Write(p []byte) (int, error) { return a.buf.Write(p) }
-
 // Handler is a slog.Handler writing each record to every sink with the sink's pattern.
 type Handler struct {
-	level slog.Leveler
-	sinks []Sink
-	attrs *attrRenderer
-	inner slog.Handler
+	level  slog.Leveler
+	sinks  []Sink
+	pre    string
+	prefix string
 }
 
 // NewHandler builds a Handler whose Enabled follows level.
 func NewHandler(level slog.Leveler, sinks ...Sink) *Handler {
-	return newHandler(level, sinks, &attrRenderer{})
-}
-
-func newHandler(level slog.Leveler, sinks []Sink, ar *attrRenderer) *Handler {
-	inner := slog.NewTextHandler(ar, &slog.HandlerOptions{
-		Level: slog.Level(-1000),
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			if len(groups) == 0 {
-				switch a.Key {
-				case slog.TimeKey, slog.LevelKey, slog.MessageKey, slog.SourceKey:
-					return slog.Attr{}
-				}
-			}
-			return a
-		},
-	})
-	return &Handler{level: level, sinks: sinks, attrs: ar, inner: inner}
+	return &Handler{level: level, sinks: sinks}
 }
 
 func (h *Handler) Enabled(_ context.Context, l slog.Level) bool {
 	return l >= h.level.Level()
 }
 
-func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
-	attrs := h.renderAttrs(ctx, r)
+func (h *Handler) Handle(_ context.Context, r slog.Record) error {
+	var buf []byte
+	buf = append(buf, h.pre...)
+	r.Attrs(func(a slog.Attr) bool {
+		buf = appendAttr(buf, h.prefix, a)
+		return true
+	})
+	attrs := string(buf)
 	var firstErr error
 	for _, s := range h.sinks {
 		if _, err := io.WriteString(s.Writer, s.Pattern.Format(r, attrs)); err != nil && firstErr == nil {
@@ -86,23 +71,46 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	return firstErr
 }
 
-func (h *Handler) renderAttrs(ctx context.Context, r slog.Record) string {
-	h.attrs.mu.Lock()
-	defer h.attrs.mu.Unlock()
-	h.attrs.buf.Reset()
-	r2 := slog.NewRecord(r.Time, r.Level, r.Message, 0)
-	r.Attrs(func(a slog.Attr) bool {
-		r2.AddAttrs(a)
-		return true
-	})
-	if err := h.inner.Handle(ctx, r2); err != nil {
-		return ""
+func appendAttr(buf []byte, prefix string, a slog.Attr) []byte {
+	a.Value = a.Value.Resolve()
+	if a.Equal(slog.Attr{}) {
+		return buf
 	}
-	s := strings.TrimRight(h.attrs.buf.String(), "\n")
+	if a.Value.Kind() == slog.KindGroup {
+		attrs := a.Value.Group()
+		if len(attrs) == 0 {
+			return buf
+		}
+		if a.Key != "" {
+			prefix += a.Key + "."
+		}
+		for _, ga := range attrs {
+			buf = appendAttr(buf, prefix, ga)
+		}
+		return buf
+	}
+	buf = append(buf, ' ')
+	buf = append(buf, quoteIfNeeded(prefix+a.Key)...)
+	buf = append(buf, '=')
+	var v string
+	if a.Value.Kind() == slog.KindTime {
+		v = a.Value.Time().Format(time.RFC3339Nano)
+	} else {
+		v = a.Value.String()
+	}
+	return append(buf, quoteIfNeeded(v)...)
+}
+
+func quoteIfNeeded(s string) string {
 	if s == "" {
-		return ""
+		return `""`
 	}
-	return " " + s
+	for _, r := range s {
+		if r <= ' ' || r == '=' || r == '"' || r == utf8.RuneError || !unicode.IsPrint(r) {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }
 
 func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
@@ -110,7 +118,11 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		return h
 	}
 	c := *h
-	c.inner = h.inner.WithAttrs(attrs)
+	var buf []byte
+	for _, a := range attrs {
+		buf = appendAttr(buf, h.prefix, a)
+	}
+	c.pre = h.pre + string(buf)
 	return &c
 }
 
@@ -119,6 +131,6 @@ func (h *Handler) WithGroup(name string) slog.Handler {
 		return h
 	}
 	c := *h
-	c.inner = h.inner.WithGroup(name)
+	c.prefix = h.prefix + name + "."
 	return &c
 }

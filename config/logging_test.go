@@ -149,6 +149,6 @@ func TestLevelFiltering_DebugEmittedAtDebug(t *testing.T) {
 }
 
 func checkResolvedLogLevel(fileValue string) (slog.Level, error) {
-	value, source := resolveLogLevel(fileValue, "/etc/carbonio/preview/config.properties")
+	value, source := resolveRuntimeValue(logLevelKey, fileValue, "/etc/carbonio/preview/config.properties")
 	return checkLogLevel(value, source)
 }

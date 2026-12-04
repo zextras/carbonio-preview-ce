@@ -45,9 +45,12 @@ func ParseLevel(raw string) (slog.Level, error) {
 	return slog.LevelInfo, fmt.Errorf("invalid log level %q; accepted: %s", raw, LevelNames)
 }
 
-// LevelName returns the name Quarkus prints for a level (%p).
+// LevelName returns the Quarkus name of a level, as printed by %p and logged
+// at startup; levels between two names take the name below them.
 func LevelName(l slog.Level) string {
 	switch {
+	case l >= LevelOff:
+		return "OFF"
 	case l >= LevelFatal:
 		return "FATAL"
 	case l >= slog.LevelError:
@@ -58,6 +61,8 @@ func LevelName(l slog.Level) string {
 		return "INFO"
 	case l >= slog.LevelDebug:
 		return "DEBUG"
+	case l > LevelAll:
+		return "TRACE"
 	}
-	return "TRACE"
+	return "ALL"
 }
