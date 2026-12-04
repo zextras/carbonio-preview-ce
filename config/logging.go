@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"log/slog"
 	"os"
 	"strconv"
@@ -48,7 +49,14 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
-	slog.SetDefault(slog.New(logging.NewHandler(logLevelVar, logging.Sink{Pattern: pattern, Writer: os.Stderr})))
+	setDefaultHandler(logging.NewHandler(logLevelVar, logging.Sink{Pattern: pattern, Writer: os.Stderr}))
+}
+
+// setDefaultHandler installs h as the slog default. Lshortfile makes slog capture
+// the caller of the standard log package, so %c names its package too.
+func setDefaultHandler(h slog.Handler) {
+	log.SetFlags(log.Lshortfile)
+	slog.SetDefault(slog.New(h))
 }
 
 // LogSettings is the validated logging configuration.
@@ -173,7 +181,7 @@ func installLogging(s LogSettings) error {
 		sinks = append(sinks, logging.Sink{Pattern: s.FileFormat, Writer: file})
 	}
 	logLevelVar.Set(s.Level)
-	slog.SetDefault(slog.New(logging.NewHandler(logLevelVar, sinks...)))
+	setDefaultHandler(logging.NewHandler(logLevelVar, sinks...))
 
 	logFileMu.Lock()
 	old := logFileSink
