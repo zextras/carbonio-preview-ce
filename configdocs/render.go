@@ -153,31 +153,17 @@ type Docs struct {
 
 // RenderMd produces the Markdown pipe-table format, matching
 // generateConfigDocumentation / appendTable in ExtensionsBootstrapProcessor.
-// The output begins with an SPDX HTML comment block (year 2026, Zextras) so
-// that the committed docs/configs.md satisfies REUSE/SPDX requirements.
+// The runtime (logging) keys are listed in declaration order, the other
+// sections alphabetically.
 func RenderMd(d Docs) string {
 	sidecar := SectionDoc{Entries: d.SidecarEntries, keepOrder: true}
 	net := SectionDoc{Entries: d.NetworkingEntries}
-	runtime := SectionDoc{Entries: d.RuntimeEntries}
+	runtime := SectionDoc{Entries: d.RuntimeEntries, keepOrder: true}
 	app := SectionDoc{Entries: d.ApplicationEntries}
 
 	configPropertiesPath := "/etc/carbonio/" + d.ShortName + "/config.properties"
 
-	// spdxBlock is broken across multiple concatenations so that the reuse
-	// scanner does not mistake these string literals for SPDX file headers.
-	const (
-		spdxCopyright = "SPDX-FileCopyright" + "Text: 2026 Zextras <https://www.zextras.com>"
-		spdxLicense   = "SPDX-License-Identi" + "fier: AGPL-3.0-only"
-	)
-
 	var sb strings.Builder
-	sb.WriteString("<!--\n")
-	sb.WriteString(spdxCopyright)
-	sb.WriteString("\n\n")
-	sb.WriteString(spdxLicense)
-	sb.WriteString("\n")
-	sb.WriteString("-->\n")
-	sb.WriteString("\n")
 	sb.WriteString("# Default Configuration\n\n")
 
 	if len(sidecar.Entries) > 0 {
@@ -202,7 +188,6 @@ func RenderMd(d Docs) string {
 		sb.WriteString("Overridable by `")
 		sb.WriteString(configPropertiesPath)
 		sb.WriteString("`\n\n")
-		sb.WriteString("Keys are written without the `networking-config.` prefix.\n\n")
 		appendMdTable(&sb, net)
 	}
 
