@@ -116,7 +116,6 @@ func TestInit_RegistersIntoCESet(t *testing.T) {
 		PropsPath:    propsPath,
 		ConsulURL:    srv.URL,
 		ConsulToken:  "tok",
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -132,7 +131,6 @@ func TestInit_RegistersIntoCESet(t *testing.T) {
 		IniPath:      iniPath,
 		PropsPath:    propsPath,
 		ConsulURL:    srv.URL,
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "some-other-set-that-does-not-exist",
 	})
 	if err != nil {
@@ -194,15 +192,12 @@ func TestRunner_FullMigration_IdempotencyAndRename(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dropInPath := filepath.Join(dir, "log-level.conf")
-
 	// ── First run ────────────────────────────────────────────────────────────
 	runner, err := migrate.NewRunner(migrate.Paths{
 		IniPath:      iniPath,
 		PropsPath:    propsPath,
 		ConsulURL:    srv.URL,
 		ConsulToken:  "tok123",
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -243,7 +238,6 @@ func TestRunner_FullMigration_IdempotencyAndRename(t *testing.T) {
 		PropsPath:    propsPath,
 		ConsulURL:    srv.URL,
 		ConsulToken:  "tok123",
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -280,13 +274,11 @@ func TestRunner_AbsentIni_AllSkipped(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dropInPath := filepath.Join(dir, "log-level.conf")
 	runner, err := migrate.NewRunner(migrate.Paths{
 		IniPath:      filepath.Join(dir, "does_not_exist.ini"),
 		PropsPath:    propsPath,
 		ConsulURL:    srv.URL,
 		ConsulToken:  "tok",
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -309,12 +301,10 @@ func TestHasApplicationWork_TokenRequired(t *testing.T) {
 	iniPath := writeFile(t, dir, "config.ini", "[carbonio.preview]\nenable_document_preview = true\n")
 	propsPath := filepath.Join(dir, "config.properties")
 
-	dropInPath := filepath.Join(dir, "log-level.conf")
 	runner, err := migrate.NewRunner(migrate.Paths{
 		IniPath:      iniPath,
 		PropsPath:    propsPath,
 		ConsulURL:    "http://localhost:8500",
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -338,12 +328,10 @@ func TestHasApplicationWork_TrueWhenAbsentDueToV1Moves(t *testing.T) {
 	dir := t.TempDir()
 	propsPath := filepath.Join(dir, "config.properties")
 
-	dropInPath := filepath.Join(dir, "log-level.conf")
 	runner, err := migrate.NewRunner(migrate.Paths{
 		IniPath:      filepath.Join(dir, "no.ini"),
 		PropsPath:    propsPath,
 		ConsulURL:    "http://localhost:8500",
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -370,12 +358,10 @@ func TestHasApplicationWork_TrueWhenOnlyDropEntriesDueToV1Moves(t *testing.T) {
 	iniPath := writeFile(t, dir, "config.ini", iniContent)
 	propsPath := filepath.Join(dir, "config.properties")
 
-	dropInPath := filepath.Join(dir, "log-level.conf")
 	runner, err := migrate.NewRunner(migrate.Paths{
 		IniPath:      iniPath,
 		PropsPath:    propsPath,
 		ConsulURL:    "http://localhost:8500",
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -402,7 +388,6 @@ func TestHasApplicationWork_TrueWhenOnlyDropEntriesDueToV1Moves(t *testing.T) {
 		PropsPath:    propsPath,
 		ConsulURL:    srv.URL,
 		ConsulToken:  "tok",
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -482,10 +467,9 @@ func TestV1_TimeoutKeysMigrateToConsulKV(t *testing.T) {
 
 // TestV1LogLevel_WritesConfigProperties verifies that the CE bootstrap with
 // [log] level=debug in the ini writes the declared key log.level into
-// config.properties and writes no systemd drop-in.
+// config.properties.
 func TestV1LogLevel_WritesConfigProperties(t *testing.T) {
 	dir := t.TempDir()
-	dropInPath := filepath.Join(dir, "log-level.conf")
 
 	iniContent := "[log]\nlevel = debug\n"
 	iniPath := writeFile(t, dir, "config.ini", iniContent)
@@ -501,7 +485,6 @@ func TestV1LogLevel_WritesConfigProperties(t *testing.T) {
 		IniPath:      iniPath,
 		PropsPath:    propsPath,
 		ConsulURL:    srv.URL,
-		DropInPath:   dropInPath,
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -519,78 +502,6 @@ func TestV1LogLevel_WritesConfigProperties(t *testing.T) {
 
 	if _, err := os.Stat(iniPath); !os.IsNotExist(err) {
 		t.Error("expected config.ini to be renamed to .migrated after all keys consumed")
-	}
-
-	if _, err := os.Stat(dropInPath); !os.IsNotExist(err) {
-		t.Error("no systemd drop-in must be written for log.level")
-	}
-}
-
-// TestV1LogLevel_IdempotentSecondRun verifies that a second run (ini absent)
-// does NOT re-write the drop-in file.
-func TestV1LogLevel_IdempotentSecondRun(t *testing.T) {
-	dir := t.TempDir()
-	dropInPath := filepath.Join(dir, "log-level.conf")
-	iniPath := filepath.Join(dir, "config.ini") // does not exist → absent
-
-	propsPath := filepath.Join(dir, "config.properties")
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, "true")
-	}))
-	defer srv.Close()
-
-	runner, err := migrate.NewRunner(migrate.Paths{
-		IniPath:      iniPath,
-		PropsPath:    propsPath,
-		ConsulURL:    srv.URL,
-		DropInPath:   dropInPath,
-		MigrationSet: "ce",
-	})
-	if err != nil {
-		t.Fatalf("NewRunner: %v", err)
-	}
-	runner.Run()
-
-	// Drop-in must NOT have been created (ini absent → entry skipped).
-	if _, err := os.Stat(dropInPath); !os.IsNotExist(err) {
-		t.Error("drop-in must not be created when ini is absent (idempotent second run)")
-	}
-}
-
-// TestV1LogLevel_AbsentIniNoDropIn verifies that when the ini has no [log] level
-// key, the drop-in file is not created.
-func TestV1LogLevel_AbsentIniNoDropIn(t *testing.T) {
-	dir := t.TempDir()
-	dropInPath := filepath.Join(dir, "log-level.conf")
-
-	// ini with no [log] section at all.
-	iniContent := "[carbonio.preview]\nname = preview\n"
-	iniPath := writeFile(t, dir, "config.ini", iniContent)
-	propsPath := filepath.Join(dir, "config.properties")
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, "true")
-	}))
-	defer srv.Close()
-
-	runner, err := migrate.NewRunner(migrate.Paths{
-		IniPath:      iniPath,
-		PropsPath:    propsPath,
-		ConsulURL:    srv.URL,
-		DropInPath:   dropInPath,
-		MigrationSet: "ce",
-	})
-	if err != nil {
-		t.Fatalf("NewRunner: %v", err)
-	}
-	runner.Run()
-
-	// Drop-in must NOT have been created.
-	if _, err := os.Stat(dropInPath); !os.IsNotExist(err) {
-		t.Error("drop-in must not be created when ini has no log.level key")
 	}
 }
 
@@ -616,7 +527,6 @@ func TestRunSetup_TokenRequiredWhenAppWork(t *testing.T) {
 	paths := migrate.Paths{
 		IniPath:      iniPath,
 		PropsPath:    filepath.Join(dir, "config.properties"),
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce",
 	}
 	err := migrate.RunSetup(srv.URL, paths, "DOCS-TXT")
@@ -657,7 +567,6 @@ func TestRunSetup_SuccessWithToken(t *testing.T) {
 	paths := migrate.Paths{
 		IniPath:      iniPath,
 		PropsPath:    filepath.Join(dir, "config.properties"),
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce",
 	}
 	if err := migrate.RunSetup(srv.URL, paths, "DOCS-TXT"); err != nil {
@@ -693,7 +602,6 @@ func TestRunSetup_TokenRequiredWhenIniAbsentDueToV1Moves(t *testing.T) {
 	paths := migrate.Paths{
 		IniPath:      filepath.Join(dir, "does-not-exist.ini"),
 		PropsPath:    filepath.Join(dir, "config.properties"),
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce",
 	}
 	err := migrate.RunSetup(srv.URL, paths, "DOCS-TXT")
@@ -724,7 +632,6 @@ func TestRunSetup_SuccessAbsentIni(t *testing.T) {
 	paths := migrate.Paths{
 		IniPath:      filepath.Join(dir, "does-not-exist.ini"),
 		PropsPath:    filepath.Join(dir, "config.properties"),
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce",
 	}
 	if err := migrate.RunSetup(srv.URL, paths, "DOCS-TXT"); err != nil {
@@ -777,7 +684,6 @@ func newV1Runner(t *testing.T, consulURL string) *migrate.Runner {
 		PropsPath:    filepath.Join(dir, "config.properties"),
 		ConsulURL:    consulURL,
 		ConsulToken:  "tok",
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce",
 	})
 	if err != nil {

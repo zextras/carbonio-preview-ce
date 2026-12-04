@@ -7,7 +7,6 @@ package migrate
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // Runner executes all registered migrations in version-ascending order.
@@ -17,11 +16,10 @@ import (
 //   - kv:  application destination (Consul KV) — written per-entry; also read
 //     and deleted per-move for ApplicationKVMoves
 type Runner struct {
-	ini        *iniStore
-	net        *propertiesStore
-	kv         *consulKvStore
-	dropInPath string // destination for the log-level systemd drop-in
-	setName    string // selected migration set (e.g. "ce", "advanced")
+	ini     *iniStore
+	net     *propertiesStore
+	kv      *consulKvStore
+	setName string // selected migration set (e.g. "ce", "advanced")
 }
 
 // HasApplicationWork returns true if the runner's selected set has any Vn
@@ -55,23 +53,9 @@ type Paths struct {
 	PropsPath   string
 	ConsulURL   string
 	ConsulToken string
-	// DropInPath is the destination for the log-level systemd drop-in file.
-	// Defaults to DefaultDropInPath when empty.
-	DropInPath string
 	// MigrationSet names the set of migrations to run (e.g. "ce", "advanced").
 	// An unknown or empty set name results in zero migrations being run.
 	MigrationSet string
-}
-
-// DefaultDropInPath is the production path for the log-level systemd drop-in.
-const DefaultDropInPath = "/etc/systemd/system/carbonio-preview.service.d/log-level.conf"
-
-// effectiveDropInPath returns p.DropInPath if set, otherwise DefaultDropInPath.
-func (p Paths) effectiveDropInPath() string {
-	if p.DropInPath != "" {
-		return p.DropInPath
-	}
-	return DefaultDropInPath
 }
 
 // NewRunner builds a Runner wired to the given paths and consul URL.
@@ -85,7 +69,7 @@ func NewRunner(p Paths) (*Runner, error) {
 		return nil, err
 	}
 	kv := newConsulKvStore(p.ConsulURL, p.ConsulToken)
-	return &Runner{ini: ini, net: net, kv: kv, dropInPath: p.effectiveDropInPath(), setName: p.MigrationSet}, nil
+	return &Runner{ini: ini, net: net, kv: kv, setName: p.MigrationSet}, nil
 }
 
 // Run executes the runner's selected set: first the set's Bootstrap (if
@@ -117,7 +101,7 @@ func (r *Runner) Run() {
 
 	if hasBootstrap {
 		netMigrated, appMigrated := r.runBootstrap(bootstrap)
-		totalNet := len(bootstrap.NetworkingEntries) + len(bootstrap.DropInEnvEntries)
+		totalNet := len(bootstrap.NetworkingEntries)
 		totalApp := len(bootstrap.ApplicationEntries) + len(bootstrap.DropEntries)
 		fmt.Printf("  %s: networking %d/%d, application %d/%d migrated\n",
 			bootstrap.Name, netMigrated, totalNet, appMigrated, totalApp)
@@ -145,12 +129,11 @@ func (r *Runner) Run() {
 	}
 }
 
-// runBootstrap runs the set's one-time ini→KV bootstrap: networking, drop-in-env,
+// runBootstrap runs the set's one-time ini→KV bootstrap: networking,
 // application, and drop entries. It returns (netMigrated, appMigrated).
 // Per-entry errors are logged as warnings; the entry's old key is NOT deleted.
 func (r *Runner) runBootstrap(b Bootstrap) (int, int) {
 	netMigrated := r.runNetworkingEntries(b)
-	netMigrated += r.runDropInEnvEntries(b)
 	appMigrated := r.runApplicationEntries(b)
 	appMigrated += r.runDropEntries(b)
 	return netMigrated, appMigrated
@@ -251,90 +234,6 @@ func (r *Runner) runApplicationKVMoves(m Migration) int {
 		migrated++
 	}
 	return migrated
-}
-
-// runDropInEnvEntries processes Bootstrap.DropInEnvEntries.
-//
-// For each old ini key present in the store, it collects the (envVar, value)
-// pairs and writes them all into a single systemd drop-in file atomically
-// (tmp+rename, 0644, MkdirAll parent) at the effective drop-in path
-// (r.dropInPath).  Successfully written keys are removed from the ini and
-// counted toward the networking tally.
-//
-// If the file write fails, no ini keys are removed (retryable on next run).
-// If no entries are present, the function is a no-op.
-func (r *Runner) runDropInEnvEntries(b Bootstrap) int {
-	if r.ini.isAbsent() || len(b.DropInEnvEntries) == 0 {
-		return 0
-	}
-
-	// Collect entries present in the ini.
-	type pair struct {
-		oldKey string
-		envVar string
-		value  string
-	}
-	var found []pair
-	for oldKey, envVar := range b.DropInEnvEntries {
-		val, ok := r.ini.get(oldKey)
-		if !ok {
-			continue
-		}
-		found = append(found, pair{oldKey: oldKey, envVar: envVar, value: val})
-	}
-	if len(found) == 0 {
-		return 0
-	}
-
-	// Build drop-in content (one Environment line per entry).
-	content := "[Service]\n"
-	for _, p := range found {
-		content += fmt.Sprintf("Environment=\"%s=%s\"\n", p.envVar, p.value)
-	}
-
-	dest := r.dropInPath
-
-	// Ensure parent directory exists.
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "  WARNING: %s drop-in: create dir %s: %v\n", b.Name, filepath.Dir(dest), err)
-		return 0
-	}
-
-	// Write atomically via temp file + rename.
-	tmp, err := os.CreateTemp(filepath.Dir(dest), "drop-in-*.conf.tmp")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "  WARNING: %s drop-in: create temp: %v\n", b.Name, err)
-		return 0
-	}
-	tmpName := tmp.Name()
-
-	if _, err := fmt.Fprint(tmp, content); err != nil {
-		tmp.Close()        //nolint:errcheck
-		os.Remove(tmpName) //nolint:errcheck
-		fmt.Fprintf(os.Stderr, "  WARNING: %s drop-in: write temp: %v\n", b.Name, err)
-		return 0
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName) //nolint:errcheck
-		fmt.Fprintf(os.Stderr, "  WARNING: %s drop-in: close temp: %v\n", b.Name, err)
-		return 0
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		os.Remove(tmpName) //nolint:errcheck
-		fmt.Fprintf(os.Stderr, "  WARNING: %s drop-in: chmod temp: %v\n", b.Name, err)
-		return 0
-	}
-	if err := os.Rename(tmpName, dest); err != nil {
-		os.Remove(tmpName) //nolint:errcheck
-		fmt.Fprintf(os.Stderr, "  WARNING: %s drop-in: rename to %s: %v\n", b.Name, dest, err)
-		return 0
-	}
-
-	// Success: remove all written keys from the ini.
-	for _, p := range found {
-		r.ini.remove(p.oldKey)
-	}
-	return len(found)
 }
 
 func (r *Runner) runDropEntries(b Bootstrap) int {

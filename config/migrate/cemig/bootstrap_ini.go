@@ -30,8 +30,7 @@ func init() {
 // application tally.
 //
 // log.level is written to config.properties as the declared runtime key
-// log.level (an env var set by a drop-in would silently win over later edits of
-// the file).  It is counted in the networking tally (networking n/9).
+// log.level.  It is counted in the networking tally (networking n/9).
 //
 // log.format and log.path remain DropEntries (values discarded, no replacement).
 //
