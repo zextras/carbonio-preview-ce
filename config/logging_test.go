@@ -6,6 +6,7 @@ package config
 
 import (
 	"bytes"
+	"github.com/zextras/carbonio-preview-ce/v4/logging"
 	"log/slog"
 	"strings"
 	"testing"
@@ -38,7 +39,10 @@ func TestParseLogLevel(t *testing.T) {
 		{"", slog.LevelInfo, false},
 		// invalid → error
 		{"verbose", slog.LevelInfo, true},
-		{"TRACE", slog.LevelInfo, true},
+		{"TRACE", logging.LevelTrace, false},
+		{"all", logging.LevelAll, false},
+		{"Fatal", logging.LevelFatal, false},
+		{"off", logging.LevelOff, false},
 		{"42", slog.LevelInfo, true},
 	}
 

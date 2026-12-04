@@ -39,6 +39,16 @@ type Resolved struct {
 	// LogLevelSource names where LogLevel came from: the environment variable,
 	// "log.level in <config.properties path>" or the registry default.
 	LogLevelSource string
+
+	// Logging holds the winning value and source of every runtime (log.*) key.
+	// Resolve has already validated them.
+	Logging map[string]ResolvedValue
+}
+
+// ResolvedValue is a configuration value together with where it came from.
+type ResolvedValue struct {
+	Value  string
+	Source string
 }
 
 // Resolve loads the networking properties file from the canonical path
@@ -109,16 +119,17 @@ func resolveWith(propPath string) (Resolved, error) {
 		"app_keys", len(appMap),
 	)
 
-	logLevel, logLevelSource := resolveLogLevel(runtimeValues[logLevelKey], propPath)
-	if _, err := checkLogLevel(logLevel, logLevelSource); err != nil {
+	logging := resolveLoggingValues(runtimeValues, propPath)
+	if _, err := buildLogSettings(logging); err != nil {
 		return Resolved{}, err
 	}
 
 	return Resolved{
 		Networking:     FrozenMap{m: netMap},
 		Application:    FrozenMap{m: appMap},
-		LogLevel:       logLevel,
-		LogLevelSource: logLevelSource,
+		LogLevel:       logging[logLevelKey].Value,
+		LogLevelSource: logging[logLevelKey].Source,
+		Logging:        logging,
 	}, nil
 }
 

@@ -109,8 +109,9 @@ func namespacePrefix(ns Namespace) string {
 }
 
 // RegisteredKeys returns a sorted snapshot of all registered keys.
-// Keys are sorted alphabetically by Key within each namespace, then by
-// namespace (networking, runtime, application).  A copy is returned so callers
+// Keys are sorted alphabetically by Key within the networking and application
+// namespaces; runtime keys keep their declaration order. Namespaces come in
+// the order networking, runtime, application.  A copy is returned so callers
 // cannot mutate the registry.
 func RegisteredKeys() []KeyEntry {
 	registryMu.RLock()
@@ -119,10 +120,13 @@ func RegisteredKeys() []KeyEntry {
 	out := make([]KeyEntry, len(registry))
 	copy(out, registry)
 
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
 		ni, nj := out[i].Namespace, out[j].Namespace
 		if ni != nj {
 			return namespaceRank(ni) < namespaceRank(nj)
+		}
+		if ni == NamespaceRuntime {
+			return false
 		}
 		return out[i].Key < out[j].Key
 	})
@@ -173,73 +177,73 @@ func registerCEKeys() {
 			Key:         "carbonio.service.host",
 			Namespace:   NamespaceNetworking,
 			Default:     "127.78.0.6",
-			Description: "Listen address of the carbonio-preview service itself.",
+			Description: "Address the HTTP server of the service binds to",
 		},
 		{
 			Key:         "carbonio.service.port",
 			Namespace:   NamespaceNetworking,
 			Default:     "10000",
-			Description: "Listen port of the carbonio-preview service itself.",
+			Description: "Port the HTTP server of the service listens on",
 		},
 		{
 			Key:         "carbonio.service-discover.host",
 			Namespace:   NamespaceNetworking,
 			Default:     "127.0.0.1",
-			Description: "Hostname or IP of the Consul service-discovery agent.",
+			Description: "Host of the local Consul agent",
 		},
 		{
 			Key:         "carbonio.service-discover.port",
 			Namespace:   NamespaceNetworking,
 			Default:     "8500",
-			Description: "HTTP port of the Consul service-discovery agent.",
+			Description: "HTTP port of the local Consul agent",
 		},
 		{
 			Key:         "carbonio.storages.host",
 			Namespace:   NamespaceNetworking,
 			Default:     "127.78.0.6",
-			Description: "Hostname or IP of the carbonio-storages service.",
+			Description: "Host of the carbonio-storages upstream (sidecar)",
 		},
 		{
 			Key:         "carbonio.storages.port",
 			Namespace:   NamespaceNetworking,
 			Default:     "20000",
-			Description: "Port of the carbonio-storages service.",
+			Description: "Port of the carbonio-storages upstream (sidecar)",
 		},
 		{
 			Key:         "carbonio.storages.protocol",
 			Namespace:   NamespaceNetworking,
 			Default:     "http",
-			Description: "Protocol (http/https) used to reach carbonio-storages.",
+			Description: "Protocol of the carbonio-storages upstream (sidecar): http or https",
 		},
 		{
 			Key:         "carbonio.docs-editor.host",
 			Namespace:   NamespaceNetworking,
 			Default:     "127.78.0.6",
-			Description: "Hostname or IP of the carbonio-docs-editor service.",
+			Description: "Host of the carbonio-docs-editor upstream (sidecar)",
 		},
 		{
 			Key:         "carbonio.docs-editor.port",
 			Namespace:   NamespaceNetworking,
 			Default:     "20001",
-			Description: "Port of the carbonio-docs-editor service.",
+			Description: "Port of the carbonio-docs-editor upstream (sidecar)",
 		},
 		{
 			Key:         "carbonio.docs-editor.protocol",
 			Namespace:   NamespaceNetworking,
 			Default:     "http",
-			Description: "Protocol (http/https) used to reach carbonio-docs-editor.",
+			Description: "Protocol of the carbonio-docs-editor upstream (sidecar): http or https",
 		},
 		{
 			Key:         "carbonio.postgresql.host",
 			Namespace:   NamespaceNetworking,
 			Default:     "127.78.0.6",
-			Description: "Hostname or IP of the carbonio-preview-db PostgreSQL service (via Consul mesh upstream, default port 20003).",
+			Description: "Host of the PostgreSQL upstream (sidecar)",
 		},
 		{
 			Key:         "carbonio.postgresql.port",
 			Namespace:   NamespaceNetworking,
 			Default:     "20003",
-			Description: "Port of the carbonio-preview-db PostgreSQL service (Consul mesh upstream; 20003 avoids collision with carbonio-storages on 20000).",
+			Description: "Port of the PostgreSQL upstream (sidecar)",
 		},
 	}
 
@@ -248,7 +252,43 @@ func registerCEKeys() {
 			Key:         "log.level",
 			Namespace:   NamespaceRuntime,
 			Default:     "INFO",
-			Description: "Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value stops the service at startup, whether it comes from config.properties or from PREVIEW_LOG_LEVEL.",
+			Description: "Root log level: OFF, FATAL, ERROR, WARN, INFO, DEBUG, TRACE or ALL",
+		},
+		{
+			Key:         "log.console.format",
+			Namespace:   NamespaceRuntime,
+			Default:     defaultLogConsoleFormat,
+			Description: "Format of the console lines (journald); %d{...} sets the date and time; supported: %d, %p, %c, %s, %m, %h, %H, %N, %i, %n, %%",
+		},
+		{
+			Key:         "log.file.enabled",
+			Namespace:   NamespaceRuntime,
+			Default:     "false",
+			Description: "Enables the log file",
+		},
+		{
+			Key:         "log.file.path",
+			Namespace:   NamespaceRuntime,
+			Default:     "/var/log/carbonio/preview/preview.log",
+			Description: "Path of the log file, relative to the working directory of the service unless absolute",
+		},
+		{
+			Key:         "log.file.format",
+			Namespace:   NamespaceRuntime,
+			Default:     defaultLogFileFormat,
+			Description: "Format of the log file lines; %d{...} sets the date and time; supported: %d, %p, %c, %s, %m, %h, %H, %N, %i, %n, %%",
+		},
+		{
+			Key:         "log.file.rotation.max-file-size",
+			Namespace:   NamespaceRuntime,
+			Default:     "10M",
+			Description: "Size at which the log file is rotated",
+		},
+		{
+			Key:         "log.file.rotation.max-backup-index",
+			Namespace:   NamespaceRuntime,
+			Default:     "5",
+			Description: "Number of rotated log files kept",
 		},
 	}
 
@@ -257,52 +297,52 @@ func registerCEKeys() {
 			Key:         "document.enable-preview",
 			Namespace:   NamespaceApplication,
 			Default:     "true",
-			Description: "Whether full-page document preview is enabled.",
+			Description: "Enables the full-page document preview",
 		},
 		{
 			Key:         "document.enable-thumbnail",
 			Namespace:   NamespaceApplication,
 			Default:     "false",
-			Description: "Whether document thumbnail generation is enabled.",
+			Description: "Enables document thumbnail generation",
 		},
 		{
 			Key:         "image-document.fetch-timeout-seconds",
 			Namespace:   NamespaceApplication,
 			Default:     "30",
-			Description: "Inactivity window (seconds) for carbonio-storages transfers (fetch, upload, delete): a transfer fails after this many seconds without data. Also the upload-body inactivity window and the HTTP server's header and idle-connection timeout.",
+			Description: "Inactivity window of carbonio-storages transfers (fetch, upload, delete), in seconds; a transfer fails after this long without data; also the upload-body inactivity window and the HTTP server header and idle-connection timeout",
 		},
 		{
 			Key:         "document.conversion-timeout-seconds",
 			Namespace:   NamespaceApplication,
 			Default:     "15",
-			Description: "Maximum silence (seconds) while converting a document with Collabora; upload and download do not count while data flows.",
+			Description: "Max silence while converting a document with Collabora, in seconds; upload and download do not count while data flows",
 		},
 		{
 			Key:         "cache-max-mb",
 			Namespace:   NamespaceApplication,
 			Default:     "256",
-			Description: "Size budget (MiB) of the global rendered-output cache shared by all preview types (image, PDF, document, video); 0 disables it.",
+			Description: "Size of the rendered-output cache shared by all preview types (image, PDF, document, video), in MiB; 0 disables it",
 		},
 		{
 			Key:          "image-document.max-concurrent-operations",
 			Namespace:    NamespaceApplication,
 			Default:      "", // computed at runtime → runtime.NumCPU()
-			IfNotPresent: "Defaults to the number of CPUs",
-			Description:  "Maximum number of render operations (image, PDF, document and the resize of video previews) running at the same time. Only CPU work counts: storage transfers, uploads and document conversions take no slot. Video frame extraction is bounded separately. Default: CPU count.",
+			IfNotPresent: "Number of CPUs",
+			Description:  "Max render operations (image, PDF, document and the resize of video previews) running at the same time; only CPU work takes a slot: storage transfers, uploads and document conversions do not; video frame extraction is bounded separately",
 		},
 		{
 			Key:          "document.subprocess-pool-size",
 			Namespace:    NamespaceApplication,
 			Default:      "", // computed at runtime → runtime.NumCPU()
-			IfNotPresent: "Defaults to the number of CPUs",
-			Description:  "Number of PDFium helper OS subprocesses used for PDF/document rendering; a render acquires one after passing image-document/max-concurrent-operations. Default: CPU count.",
+			IfNotPresent: "Number of CPUs",
+			Description:  "Number of PDFium helper subprocesses used for PDF and document rendering; a render takes one after passing image-document/max-concurrent-operations",
 		},
 		{
 			Key:          "video.max-concurrent-extractions",
 			Namespace:    NamespaceApplication,
 			Default:      "", // computed at runtime → runtime.NumCPU()
-			IfNotPresent: "Defaults to the number of CPUs",
-			Description:  "Maximum number of video first-frame extractions (ffmpeg probe and decode, each an ffmpeg subprocess) running at the same time. Source downloads and frame uploads take no slot. Default: CPU count.",
+			IfNotPresent: "Number of CPUs",
+			Description:  "Max video first-frame extractions (ffmpeg probe and decode, one ffmpeg subprocess each) running at the same time; source downloads and frame uploads take no slot",
 		},
 		// ── Database credentials ─────────────────────────────────────────────
 		// Read from Consul KV at runtime inside config.Load() via
@@ -315,41 +355,41 @@ func registerCEKeys() {
 			Key:          "database.credentials.db-name",
 			Namespace:    NamespaceApplication,
 			Default:      "",
-			IfNotPresent: "Crashes; but always set by database bootstrap",
-			Description:  "PostgreSQL database name. Read from Consul KV; set by carbonio-preview-db-bootstrap.",
+			IfNotPresent: "Startup fails; always set by the database bootstrap",
+			Description:  "Name of the PostgreSQL database",
 		},
 		{
 			Key:          "database.credentials.db-password",
 			Namespace:    NamespaceApplication,
 			Default:      "",
-			IfNotPresent: "Crashes; but always set by database bootstrap",
-			Description:  "PostgreSQL password. Read from Consul KV; set by carbonio-preview-db-bootstrap.",
+			IfNotPresent: "Startup fails; always set by the database bootstrap",
+			Description:  "Password of the PostgreSQL user",
 		},
 		{
 			Key:          "database.credentials.db-username",
 			Namespace:    NamespaceApplication,
 			Default:      "",
-			IfNotPresent: "Crashes; but always set by database bootstrap",
-			Description:  "PostgreSQL username. Read from Consul KV; set by carbonio-preview-db-bootstrap.",
+			IfNotPresent: "Startup fails; always set by the database bootstrap",
+			Description:  "Name of the PostgreSQL user",
 		},
 		// ── Database connection-pool tuning ──────────────────────────────────
 		{
 			Key:         "database.db-pool-max-size",
 			Namespace:   NamespaceApplication,
 			Default:     "10",
-			Description: "Maximum size of the PostgreSQL (pgx) connection pool.",
+			Description: "Max connections in the database pool",
 		},
 		{
 			Key:         "database.db-pool-min-size",
 			Namespace:   NamespaceApplication,
 			Default:     "2",
-			Description: "Minimum size of the PostgreSQL (pgx) connection pool.",
+			Description: "Min connections kept open in the database pool",
 		},
 		{
 			Key:         "database.db-pool-max-lifetime",
 			Namespace:   NamespaceApplication,
 			Default:     "600000",
-			Description: "Maximum lifetime (milliseconds) before a pooled PostgreSQL connection is recycled.",
+			Description: "Max lifetime of a pooled connection, in milliseconds",
 		},
 		// ── Video worker tuning ───────────────────────────────────────────────
 		// NOTE: a separate worker-only concurrency bound is intentionally absent.
@@ -360,19 +400,19 @@ func registerCEKeys() {
 			Key:         "video.poll-interval-seconds",
 			Namespace:   NamespaceApplication,
 			Default:     "15",
-			Description: "Interval (seconds) at which the background video worker sweeps for pending jobs.",
+			Description: "Interval at which the background video worker looks for pending jobs, in seconds",
 		},
 		{
 			Key:         "video.stuck-generation-timeout-seconds",
 			Namespace:   NamespaceApplication,
 			Default:     "900",
-			Description: "A generation left in GENERATING state longer than this (seconds) is treated as crashed and reclaimed.",
+			Description: "Time after which a generation still in GENERATING state is treated as crashed and reclaimed, in seconds",
 		},
 		{
 			Key:         "video.max-attempts",
 			Namespace:   NamespaceApplication,
 			Default:     "3",
-			Description: "Maximum generation attempts before a video job is marked FAILED.",
+			Description: "Max generation attempts before a video job is marked FAILED",
 		},
 		// NOTE: vips_concurrency is NOT registered here. It is a libvips
 		// internal-threads setting hardcoded to 1 as a plain code constant

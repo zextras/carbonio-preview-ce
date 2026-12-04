@@ -141,9 +141,9 @@ func TestKeyDefaults(t *testing.T) {
 		{"database.db-pool-max-lifetime", "600000", ""},
 		{"database.db-pool-max-size", "10", ""},
 		{"database.db-pool-min-size", "2", ""},
-		{"image-document.max-concurrent-operations", "", "Defaults to the number of CPUs"},
-		{"document.subprocess-pool-size", "", "Defaults to the number of CPUs"},
-		{"video.max-concurrent-extractions", "", "Defaults to the number of CPUs"},
+		{"image-document.max-concurrent-operations", "", "Number of CPUs"},
+		{"document.subprocess-pool-size", "", "Number of CPUs"},
+		{"video.max-concurrent-extractions", "", "Number of CPUs"},
 	}
 	for _, tc := range appChecks {
 		e, ok := appIdx[tc.key]
@@ -247,7 +247,7 @@ func TestRegisteredKeysSortOrder(t *testing.T) {
 		if k.Namespace != want(i) {
 			t.Errorf("index %d: expected %q, got %q (key=%q)", i, want(i), k.Namespace, k.Key)
 		}
-		if i > 0 && k.Namespace == keys[i-1].Namespace && k.Key < keys[i-1].Key {
+		if i > 0 && k.Namespace == keys[i-1].Namespace && k.Namespace != NamespaceRuntime && k.Key < keys[i-1].Key {
 			t.Errorf("%s keys out of order: %q before %q", k.Namespace, keys[i-1].Key, k.Key)
 		}
 	}

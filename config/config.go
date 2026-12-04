@@ -325,16 +325,15 @@ func Load() error {
 	// ── libvips internal-threads (plain internal constant; not a knob) ────────
 	c.VIPSConcurrency = vipsConcurrency
 
-	// ── Log level (PREVIEW_LOG_LEVEL > config.properties log.level > INFO) ───
-	// Invalid → fail-fast.
-	logLevel, err := checkLogLevel(r.LogLevel, r.LogLevelSource)
+	// ── Logging (env > config.properties > default); invalid → fail-fast ─────
+	logSettings, err := buildLogSettings(r.Logging)
 	if err != nil {
 		return err
 	}
-	c.LogLevel = logLevel
-	// Apply the level to the package-level slog handler immediately so all
-	// subsequent log calls (in server startup, etc.) honour the configured level.
-	logLevelVar.Set(logLevel)
+	if err := installLogging(logSettings); err != nil {
+		return err
+	}
+	c.LogLevel = logSettings.Level
 
 	// ── Derived addresses ──────────────────────────────────────────────────────
 	c.StorageFullAddress = fmt.Sprintf(
