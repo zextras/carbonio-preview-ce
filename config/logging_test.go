@@ -73,7 +73,7 @@ func TestParseLogLevel(t *testing.T) {
 // TestLoadLogLevel_AbsentEnv verifies that a missing PREVIEW_LOG_LEVEL → Info.
 func TestLoadLogLevel_AbsentEnv(t *testing.T) {
 	t.Setenv("PREVIEW_LOG_LEVEL", "")
-	level, err := loadLogLevel()
+	level, err := parseLogLevel(resolveLogLevel(""))
 	if err != nil {
 		t.Fatalf("loadLogLevel with absent env: unexpected error: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestLoadLogLevel_AbsentEnv(t *testing.T) {
 // TestLoadLogLevel_ValidEnv verifies that a valid PREVIEW_LOG_LEVEL is honoured.
 func TestLoadLogLevel_ValidEnv(t *testing.T) {
 	t.Setenv("PREVIEW_LOG_LEVEL", "debug")
-	level, err := loadLogLevel()
+	level, err := parseLogLevel(resolveLogLevel(""))
 	if err != nil {
 		t.Fatalf("loadLogLevel with debug: unexpected error: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestLoadLogLevel_ValidEnv(t *testing.T) {
 // TestLoadLogLevel_InvalidEnv verifies that an invalid PREVIEW_LOG_LEVEL → error.
 func TestLoadLogLevel_InvalidEnv(t *testing.T) {
 	t.Setenv("PREVIEW_LOG_LEVEL", "banana")
-	_, err := loadLogLevel()
+	_, err := parseLogLevel(resolveLogLevel(""))
 	if err == nil {
 		t.Fatal("loadLogLevel with invalid value: expected error, got nil")
 	}

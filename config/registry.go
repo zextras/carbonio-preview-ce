@@ -24,6 +24,11 @@ const (
 	// NamespaceApplication identifies application-layer keys (loaded from
 	// Consul KV).
 	NamespaceApplication Namespace = "application"
+
+	// NamespaceRuntime identifies process-level keys read from the properties
+	// file that belong to neither the networking nor the application layer
+	// (e.g. log.level).
+	NamespaceRuntime Namespace = "runtime"
 )
 
 // KeyEntry describes a single configuration key in the registry.
@@ -96,6 +101,8 @@ func namespacePrefix(ns Namespace) string {
 	switch ns {
 	case NamespaceNetworking:
 		return NetworkingPrefix
+	case NamespaceRuntime:
+		return ""
 	default:
 		return ApplicationPrefix
 	}
@@ -103,7 +110,7 @@ func namespacePrefix(ns Namespace) string {
 
 // RegisteredKeys returns a sorted snapshot of all registered keys.
 // Keys are sorted alphabetically by Key within each namespace, then by
-// namespace (networking before application).  A copy is returned so callers
+// namespace (networking, runtime, application).  A copy is returned so callers
 // cannot mutate the registry.
 func RegisteredKeys() []KeyEntry {
 	registryMu.RLock()
@@ -115,13 +122,23 @@ func RegisteredKeys() []KeyEntry {
 	sort.Slice(out, func(i, j int) bool {
 		ni, nj := out[i].Namespace, out[j].Namespace
 		if ni != nj {
-			// networking < application
-			return ni == NamespaceNetworking
+			return namespaceRank(ni) < namespaceRank(nj)
 		}
 		return out[i].Key < out[j].Key
 	})
 
 	return out
+}
+
+func namespaceRank(ns Namespace) int {
+	switch ns {
+	case NamespaceNetworking:
+		return 0
+	case NamespaceRuntime:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // registeredKeys returns a snapshot of all registered keys for the given namespace.
@@ -223,6 +240,15 @@ func registerCEKeys() {
 			Namespace:   NamespaceNetworking,
 			Default:     "20003",
 			Description: "Port of the carbonio-preview-db PostgreSQL service (Consul mesh upstream; 20003 avoids collision with carbonio-storages on 20000).",
+		},
+	}
+
+	runtime := []KeyEntry{
+		{
+			Key:         "log.level",
+			Namespace:   NamespaceRuntime,
+			Default:     "INFO",
+			Description: "Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value stops the service at startup.",
 		},
 	}
 
@@ -348,11 +374,6 @@ func registerCEKeys() {
 			Default:     "3",
 			Description: "Maximum generation attempts before a video job is marked FAILED.",
 		},
-		// NOTE: log.level is intentionally NOT registered here.
-		// It is controlled by the PREVIEW_LOG_LEVEL environment variable directly
-		// (a per-instance, framework-level knob equivalent to QUARKUS_LOG_LEVEL),
-		// outside the extensions networking/application config chain.
-		//
 		// NOTE: vips_concurrency is NOT registered here. It is a libvips
 		// internal-threads setting hardcoded to 1 as a plain code constant
 		// (config.vipsConcurrency) — not an operator knob, no env var, no KV path.
@@ -360,6 +381,11 @@ func registerCEKeys() {
 	}
 
 	for _, e := range networking {
+		if err := RegisterKey(e); err != nil {
+			panic(err)
+		}
+	}
+	for _, e := range runtime {
 		if err := RegisterKey(e); err != nil {
 			panic(err)
 		}

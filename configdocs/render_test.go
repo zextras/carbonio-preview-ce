@@ -296,3 +296,66 @@ func TestRenderMd_TrailingNewline(t *testing.T) {
 			md, md[max(0, len(md)-10):])
 	}
 }
+
+func TestDescriptionColumn_PresentOnlyWhenSomeEntryHasOne(t *testing.T) {
+	with := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "a", Namespace: "application", Default: "1", Description: "explained"},
+		{Key: "b", Namespace: "application", Default: "2"},
+	}))
+	if !strings.Contains(with, "| Key | Default | Description |\n| --- | ------- | ----------- |\n") {
+		t.Errorf("expected Description column; got:\n%s", with)
+	}
+	if !strings.Contains(with, "| `carbonio-svc/a` | `1` | explained |\n| `carbonio-svc/b` | `2` |  |\n") {
+		t.Errorf("unexpected rows; got:\n%s", with)
+	}
+
+	without := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "a", Namespace: "application", Default: "1"},
+	}))
+	if strings.Contains(without, "Description") {
+		t.Errorf("expected no Description column; got:\n%s", without)
+	}
+}
+
+func TestDescriptionColumn_AfterIfNotSet(t *testing.T) {
+	md := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "a", Namespace: "application", IfNotPresent: "note", Description: "d"},
+	}))
+	want := "| Key | Default | If not set | Description |\n| --- | ------- | ---------- | ----------- |\n| `carbonio-svc/a` | *(not set)* | note | d |\n\n"
+	if !strings.Contains(md, want) {
+		t.Errorf("want table %q in:\n%s", want, md)
+	}
+}
+
+func TestRenderMd_SectionOrder(t *testing.T) {
+	md := config.ConfigsMd()
+	markers := []string{
+		"# Default Configuration\n",
+		"\n## Sidecar Config\n",
+		"\n## Networking Config\n",
+		"\n### Other keys in `/etc/carbonio/preview/config.properties`\n",
+		"\n#### Logging\n",
+		"\n## Application Config\n",
+	}
+	prev := -1
+	for _, m := range markers {
+		i := strings.Index(md, m)
+		if i < 0 {
+			t.Fatalf("marker %q missing", m)
+		}
+		if i <= prev {
+			t.Errorf("marker %q out of order", m)
+		}
+		prev = i
+	}
+	for _, want := range []string{
+		"| `CHECK_TIMEOUT` | `1s` | Timeout of the Consul health check |\n| `CHECK_INTERVAL` | `5s` | Interval between two Consul health checks |\n\n",
+		"| `log.level` | `INFO` | ",
+		"Environment=PREVIEW_LOG_LEVEL=DEBUG",
+		"/etc/systemd/system/carbonio-preview.service.d/90-logging.conf",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

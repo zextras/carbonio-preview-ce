@@ -215,47 +215,40 @@ func TestAllKeysHaveDescription(t *testing.T) {
 }
 
 // TestRegisteredKeysSortOrder pins the exact contract of RegisteredKeys:
-//   - networking namespace comes before application namespace
+//   - namespaces are ordered networking, runtime, application
 //   - within each namespace keys are sorted alphabetically by Key
 func TestRegisteredKeysSortOrder(t *testing.T) {
 	keys := RegisteredKeys()
 
-	// Find the boundary between namespaces.
-	firstAppIdx := -1
+	firstRuntimeIdx, firstAppIdx := -1, -1
 	for i, k := range keys {
-		if k.Namespace == NamespaceApplication {
+		if k.Namespace == NamespaceRuntime && firstRuntimeIdx < 0 {
+			firstRuntimeIdx = i
+		}
+		if k.Namespace == NamespaceApplication && firstAppIdx < 0 {
 			firstAppIdx = i
-			break
 		}
 	}
-	if firstAppIdx < 0 {
-		t.Fatal("no application-namespace key found in RegisteredKeys output")
+	if firstRuntimeIdx < 0 || firstAppIdx < 0 || firstRuntimeIdx > firstAppIdx {
+		t.Fatalf("namespaces out of order: first runtime %d, first application %d", firstRuntimeIdx, firstAppIdx)
 	}
 
-	// All entries before the boundary must be networking.
-	for i := 0; i < firstAppIdx; i++ {
-		if keys[i].Namespace != NamespaceNetworking {
-			t.Errorf("index %d: expected NamespaceNetworking, got %q (key=%q)", i, keys[i].Namespace, keys[i].Key)
+	want := func(i int) Namespace {
+		switch {
+		case i < firstRuntimeIdx:
+			return NamespaceNetworking
+		case i < firstAppIdx:
+			return NamespaceRuntime
+		default:
+			return NamespaceApplication
 		}
 	}
-	// All entries from the boundary onward must be application.
-	for i := firstAppIdx; i < len(keys); i++ {
-		if keys[i].Namespace != NamespaceApplication {
-			t.Errorf("index %d: expected NamespaceApplication, got %q (key=%q)", i, keys[i].Namespace, keys[i].Key)
+	for i, k := range keys {
+		if k.Namespace != want(i) {
+			t.Errorf("index %d: expected %q, got %q (key=%q)", i, want(i), k.Namespace, k.Key)
 		}
-	}
-
-	// Networking section: alphabetical by Key.
-	for i := 1; i < firstAppIdx; i++ {
-		if keys[i].Key < keys[i-1].Key {
-			t.Errorf("networking keys out of order: %q before %q", keys[i-1].Key, keys[i].Key)
-		}
-	}
-
-	// Application section: alphabetical by Key.
-	for i := firstAppIdx + 1; i < len(keys); i++ {
-		if keys[i].Key < keys[i-1].Key {
-			t.Errorf("application keys out of order: %q before %q", keys[i-1].Key, keys[i].Key)
+		if i > 0 && k.Namespace == keys[i-1].Namespace && k.Key < keys[i-1].Key {
+			t.Errorf("%s keys out of order: %q before %q", k.Namespace, keys[i-1].Key, k.Key)
 		}
 	}
 

@@ -102,9 +102,8 @@ type Config struct {
 	// Derived feature flag
 	AreDocsEnabled bool
 
-	// LogLevel is the effective slog level, read from PREVIEW_LOG_LEVEL env var.
-	// This is a per-instance, framework-level knob (equivalent to QUARKUS_LOG_LEVEL)
-	// and is intentionally outside the extensions config chain (no registry key, no KV).
+	// LogLevel is the effective slog level: PREVIEW_LOG_LEVEL env var, then the
+	// log.level key of config.properties, then INFO.
 	LogLevel slog.Level
 
 	// ── Database (PostgreSQL via Consul mesh) ──────────────────────────────
@@ -326,9 +325,9 @@ func Load() error {
 	// ── libvips internal-threads (plain internal constant; not a knob) ────────
 	c.VIPSConcurrency = vipsConcurrency
 
-	// ── Log level (PREVIEW_LOG_LEVEL — outside the extensions chain) ─────────
-	// Read directly via os.Getenv; absent/empty → info.  Invalid → fail-fast.
-	logLevel, err := loadLogLevel()
+	// ── Log level (PREVIEW_LOG_LEVEL > config.properties log.level > INFO) ───
+	// Invalid → fail-fast.
+	logLevel, err := parseLogLevel(r.LogLevel)
 	if err != nil {
 		return err
 	}

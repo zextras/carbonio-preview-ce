@@ -21,7 +21,7 @@ type RawKey struct {
 	// Key is the dot-notation key (e.g. "storages.download-api").
 	Key string
 
-	// Namespace is "networking" or "application".
+	// Namespace is "networking", "runtime" or "application".
 	Namespace string
 
 	// Default is the hard-coded default; empty means absent.
@@ -29,6 +29,9 @@ type RawKey struct {
 
 	// IfNotPresent is the note for absent-by-default keys.
 	IfNotPresent string
+
+	// Description is the short explanation shown in the Description column.
+	Description string
 
 	// HiddenFromDocs, when true, causes this key to be excluded from the
 	// rendered documentation output.
@@ -40,7 +43,7 @@ type RawKey struct {
 //
 // Keys with HiddenFromDocs=true are silently excluded from the output.
 //
-// Networking keys are displayed with their raw dot-notation key.
+// Networking and runtime keys are displayed with their raw dot-notation key.
 // Application keys are displayed as Consul KV paths:
 //
 //	serviceName + "/" + strings.ReplaceAll(key, ".", "/")
@@ -58,11 +61,15 @@ func BuildDocs(serviceName, shortName string, keys []RawKey) Docs {
 		e := Entry{
 			Default:      k.Default,
 			IfNotPresent: k.IfNotPresent,
+			Description:  k.Description,
 		}
 		switch k.Namespace {
 		case "networking":
 			e.DisplayKey = k.Key
 			d.NetworkingEntries = append(d.NetworkingEntries, e)
+		case "runtime":
+			e.DisplayKey = k.Key
+			d.RuntimeEntries = append(d.RuntimeEntries, e)
 		default: // application
 			e.DisplayKey = serviceName + "/" + strings.ReplaceAll(k.Key, ".", "/")
 			d.ApplicationEntries = append(d.ApplicationEntries, e)
@@ -86,17 +93,27 @@ type Entry struct {
 	// non-empty.  The column is omitted from the table when no entry in the
 	// section has this combination.
 	IfNotPresent string
+
+	// Description is the short explanation; the column is omitted from the
+	// table when no entry in the section has one.
+	Description string
 }
 
 // SectionDoc holds rendered inputs for one config section.
 type SectionDoc struct {
 	Entries []Entry
+
+	// keepOrder renders the entries in declaration order instead of sorted.
+	keepOrder bool
 }
 
 // sort returns a copy of Entries sorted alphabetically by DisplayKey.
 func (s SectionDoc) sorted() []Entry {
 	out := make([]Entry, len(s.Entries))
 	copy(out, s.Entries)
+	if s.keepOrder {
+		return out
+	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].DisplayKey < out[j].DisplayKey
 	})
@@ -114,11 +131,23 @@ func (s SectionDoc) hasIfNotPresent() bool {
 	return false
 }
 
-// Docs groups the two sections.
+// hasDescription returns true when at least one entry has a description.
+func (s SectionDoc) hasDescription() bool {
+	for _, e := range s.Entries {
+		if e.Description != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Docs groups the sections.
 type Docs struct {
 	ServiceName        string // e.g. "carbonio-preview"
 	ShortName          string // e.g. "preview"
+	SidecarEntries     []Entry
 	NetworkingEntries  []Entry
+	RuntimeEntries     []Entry
 	ApplicationEntries []Entry
 }
 
@@ -127,7 +156,9 @@ type Docs struct {
 // The output begins with an SPDX HTML comment block (year 2026, Zextras) so
 // that the committed docs/configs.md satisfies REUSE/SPDX requirements.
 func RenderMd(d Docs) string {
+	sidecar := SectionDoc{Entries: d.SidecarEntries, keepOrder: true}
 	net := SectionDoc{Entries: d.NetworkingEntries}
+	runtime := SectionDoc{Entries: d.RuntimeEntries}
 	app := SectionDoc{Entries: d.ApplicationEntries}
 
 	configPropertiesPath := "/etc/carbonio/" + d.ShortName + "/config.properties"
@@ -149,12 +180,31 @@ func RenderMd(d Docs) string {
 	sb.WriteString("\n")
 	sb.WriteString("# Default Configuration\n\n")
 
+	if len(sidecar.Entries) > 0 {
+		sb.WriteString("## Sidecar Config\n\n")
+		sb.WriteString("Overridable by `/etc/zextras/service-discover/" + d.ServiceName + ".env`, one `KEY=value` per line.\n")
+		sb.WriteString("Invalid values are ignored and the default is used.\n")
+		sb.WriteString("The service-discover hcl is generated from a packaged template by `" + d.ServiceName + " setup`, which applies the changes: do not edit the hcl by hand.\n\n")
+		appendMdTable(&sb, sidecar)
+	}
+
 	if len(net.Entries) > 0 {
 		sb.WriteString("## Networking Config\n\n")
 		sb.WriteString("Overridable by `")
 		sb.WriteString(configPropertiesPath)
 		sb.WriteString("`\n\n")
+		sb.WriteString("Keys are written without the `networking-config.` prefix.\n\n")
 		appendMdTable(&sb, net)
+
+		sb.WriteString("### Other keys in `")
+		sb.WriteString(configPropertiesPath)
+		sb.WriteString("`\n\n")
+		sb.WriteString("Environment variables still win over this file. A restart is needed.\n\n")
+		sb.WriteString("Keys that cannot be applied are ignored, with a warning in the journal: blank values, keys not declared in this document, keys written with the `networking-config.` prefix and Consul KV keys (see Application Config).\n\n")
+
+		if len(runtime.Entries) > 0 {
+			appendLogging(&sb, d, runtime)
+		}
 	}
 
 	if len(app.Entries) > 0 {
@@ -166,19 +216,38 @@ func RenderMd(d Docs) string {
 	return sb.String()
 }
 
+func appendLogging(sb *strings.Builder, d Docs, runtime SectionDoc) {
+	envVar := strings.ToUpper(d.ShortName) + "_LOG_LEVEL"
+	dropIn := "/etc/systemd/system/" + d.ServiceName + ".service.d/90-logging.conf"
+
+	sb.WriteString("#### Logging\n\n")
+	appendMdTable(sb, runtime)
+	sb.WriteString("The environment variable `" + envVar + "` takes precedence over `log.level`.\n\n")
+	sb.WriteString("Logs go to stderr and are collected by journald: `journalctl -u " + d.ServiceName + "`.\n\n")
+	sb.WriteString("To set the level through the environment variable instead, create a separately named systemd drop-in, `" + dropIn + "`:\n\n")
+	sb.WriteString("```ini\n[Service]\nEnvironment=" + envVar + "=DEBUG\n```\n\n")
+	sb.WriteString("Then run `systemctl daemon-reload` and restart the service. Do not use `override.conf`: setup rewrites it.\n\n")
+}
+
 // appendMdTable renders a single Markdown pipe-table section, identical to
 // the Java appendTable method.
 func appendMdTable(sb *strings.Builder, sec SectionDoc) {
 	entries := sec.sorted()
 	showIfN := sec.hasIfNotPresent()
+	showDesc := sec.hasDescription()
 
+	header := "| Key | Default"
+	rule := "| --- | -------"
 	if showIfN {
-		sb.WriteString("| Key | Default | If not set |\n")
-		sb.WriteString("| --- | ------- | ---------- |\n")
-	} else {
-		sb.WriteString("| Key | Default |\n")
-		sb.WriteString("| --- | ------- |\n")
+		header += " | If not set"
+		rule += " | ----------"
 	}
+	if showDesc {
+		header += " | Description"
+		rule += " | -----------"
+	}
+	sb.WriteString(header + " |\n")
+	sb.WriteString(rule + " |\n")
 
 	for _, e := range entries {
 		defaultCol := "*(not set)*"
@@ -196,6 +265,10 @@ func appendMdTable(sb *strings.Builder, sec SectionDoc) {
 			}
 			sb.WriteString(" | ")
 			sb.WriteString(ifNotSetCol)
+		}
+		if showDesc {
+			sb.WriteString(" | ")
+			sb.WriteString(e.Description)
 		}
 		sb.WriteString(" |\n")
 	}

@@ -22,18 +22,16 @@ func init() {
 
 // CEBootstrap returns the CE one-time bootstrap that reads entries from the
 // legacy Python config.ini and writes them into config.properties
-// (networking), Consul KV (application), and a systemd drop-in file
-// (DropInEnvEntries).  It is the one-time legacy Python→Go import, run once
+// (networking, including log.level) and Consul KV (application).  It is the one-time legacy Python→Go import, run once
 // (per --setup invocation) before the "ce" set's Vn KV→KV migration series.
 //
 // Drop-only entries (keys whose value is discarded with no replacement) are
 // listed in DropEntries; the runner deletes the old key and counts it in the
 // application tally.
 //
-// log.level is handled via DropInEnvEntries: the runner writes a systemd
-// drop-in file atomically to the effective drop-in path (Paths.DropInPath if
-// non-empty, otherwise DefaultDropInPath).  The entry is counted in the
-// networking tally (networking n/9).
+// log.level is written to config.properties as the declared runtime key
+// log.level (an env var set by a drop-in would silently win over later edits of
+// the file).  It is counted in the networking tally (networking n/9).
 //
 // log.format and log.path remain DropEntries (values discarded, no replacement).
 //
@@ -61,14 +59,7 @@ func CEBootstrap() migrate.Bootstrap {
 			"carbonio.docs-editor.default_host":     rename("carbonio.docs-editor.host"),
 			"carbonio.docs-editor.default_port":     rename("carbonio.docs-editor.port"),
 			"carbonio.docs-editor.default_protocol": rename("carbonio.docs-editor.protocol"),
-		},
-
-		// ── Drop-in env entries (INI key → systemd Environment variable name) ────
-		// The runner writes a single drop-in file to the effective Paths.DropInPath
-		// (or DefaultDropInPath) atomically (tmp+rename, 0644, MkdirAll parent).
-		// These entries are counted in the networking tally (networking n/9).
-		DropInEnvEntries: map[string]string{
-			"log.level": "PREVIEW_LOG_LEVEL",
+			"log.level":                             rename("log.level"),
 		},
 
 		// ── Application entries (INI section.key → Consul KV raw path) ───────────
@@ -85,7 +76,7 @@ func CEBootstrap() migrate.Bootstrap {
 
 		// ── Drop-only entries (value discarded, no replacement) ──────────────────
 		// log.format and log.path are dropped (no Go equivalent needed).
-		// log.level is in DropInEnvEntries, not here.
+		// log.level is a networking entry, not here.
 		// Timeout keys (timeout_in_seconds, docs-timeout) are now migrated to
 		// Consul KV application keys — see ApplicationEntries above.
 		// Worker/concurrency (workers) and endpoint-path keys have no Go

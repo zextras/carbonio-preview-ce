@@ -22,10 +22,20 @@ func DocsFromRegistry() configdocs.Docs {
 			Namespace:      string(k.Namespace),
 			Default:        k.Default,
 			IfNotPresent:   k.IfNotPresent,
+			Description:    k.Description,
 			HiddenFromDocs: k.HiddenFromDocs,
 		}
 	}
-	return configdocs.BuildDocs(ServiceName, ShortName, raw)
+	d := configdocs.BuildDocs(ServiceName, ShortName, raw)
+	d.SidecarEntries = sidecarEntries
+	return d
+}
+
+// sidecarEntries lists the keys of /etc/zextras/service-discover/carbonio-preview.env
+// consumed by package/carbonio-preview-template.hcl.
+var sidecarEntries = []configdocs.Entry{
+	{DisplayKey: "CHECK_TIMEOUT", Default: "1s", Description: "Timeout of the Consul health check"},
+	{DisplayKey: "CHECK_INTERVAL", Default: "5s", Description: "Interval between two Consul health checks"},
 }
 
 // ConfigsMd renders the Markdown configuration reference from the live key

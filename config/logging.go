@@ -27,7 +27,7 @@ func installHandler() {
 	slog.SetDefault(slog.New(h))
 }
 
-// parseLogLevel converts the PREVIEW_LOG_LEVEL string (case-insensitive) to an
+// parseLogLevel converts the log level string (PREVIEW_LOG_LEVEL or log.level) (case-insensitive) to an
 // slog.Level.  Python-logging parity:
 //
 //	debug    → slog.LevelDebug  (-4)
@@ -37,8 +37,8 @@ func installHandler() {
 //	error    → slog.LevelError  (8)
 //	critical → slog.LevelError  (8)   — Python CRITICAL has no slog equivalent; map to Error
 //
-// An empty string returns (Info, nil) — absent env var → info default.
-// Any other value returns an error naming the env var and the rejected value.
+// An empty string returns (Info, nil).
+// Any other value returns an error naming the rejected value.
 func parseLogLevel(raw string) (slog.Level, error) {
 	if raw == "" {
 		return slog.LevelInfo, nil
@@ -57,18 +57,27 @@ func parseLogLevel(raw string) (slog.Level, error) {
 		return slog.LevelError, nil
 	default:
 		return slog.LevelInfo, fmt.Errorf(
-			"config: PREVIEW_LOG_LEVEL has invalid value %q; accepted: debug, info, warning, warn, error, critical",
+			"config: log level (PREVIEW_LOG_LEVEL or log.level in config.properties) has invalid value %q; accepted: debug, info, warning, warn, error, critical",
 			raw,
 		)
 	}
 }
 
-// loadLogLevel reads PREVIEW_LOG_LEVEL directly from the OS environment (outside
-// the extensions config chain — this is a per-instance, framework-level knob
-// equivalent to QUARKUS_LOG_LEVEL in Quarkus services).
-//
-// It returns (Info, nil) when the variable is absent or empty.
-// It returns an error on an unrecognised value so Load() can fail-fast.
-func loadLogLevel() (slog.Level, error) {
-	return parseLogLevel(os.Getenv("PREVIEW_LOG_LEVEL"))
+// LogLevelEnv is the environment variable that overrides the log.level key of
+// config.properties.
+const LogLevelEnv = "PREVIEW_LOG_LEVEL"
+
+// logLevelKey is the registry key of the log level in config.properties.
+const logLevelKey = "log.level"
+
+// resolveLogLevel returns the raw log level string: env LogLevelEnv, then the
+// config.properties value, then the registry default.
+func resolveLogLevel(fileValue string) string {
+	if v := os.Getenv(LogLevelEnv); v != "" {
+		return v
+	}
+	if fileValue != "" {
+		return fileValue
+	}
+	return registeredKeyMap(NamespaceRuntime)[logLevelKey].Default
 }

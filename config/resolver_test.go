@@ -148,9 +148,9 @@ func TestResolverKVBeatsDefault(t *testing.T) {
 	}
 }
 
-// TestResolverUnregisteredFileKeyVisible verifies pass-through of unregistered
-// keys from the properties file.
-func TestResolverUnregisteredFileKeyVisible(t *testing.T) {
+// TestResolverUnregisteredFileKeyDropped verifies that unregistered keys from
+// the properties file are dropped, not passed through.
+func TestResolverUnregisteredFileKeyDropped(t *testing.T) {
 	props := "unknown.custom.key=custom-value\n"
 	f := writeTemp(t, props)
 
@@ -160,9 +160,8 @@ func TestResolverUnregisteredFileKeyVisible(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 
-	got, ok := r.Networking.Get("unknown.custom.key")
-	if !ok || got != "custom-value" {
-		t.Errorf("Networking.Get(unknown.custom.key) = (%q, %v), want (custom-value, true)", got, ok)
+	if got, ok := r.Networking.Get("unknown.custom.key"); ok {
+		t.Errorf("Networking.Get(unknown.custom.key) = (%q, true), want absent", got)
 	}
 }
 

@@ -131,8 +131,7 @@ func (r *Runner) Run() {
 	}
 
 	// Save config.properties only if at least one networking entry actually
-	// called Set() on the properties store (not just successfully ran —
-	// log.level writes a drop-in instead and must not trigger a props save).
+	// called Set() on the properties store (not just successfully ran).
 	if r.net.dirty {
 		if err := r.net.Save(); err != nil {
 			fmt.Fprintf(os.Stderr, "  WARNING: cannot save config.properties: %v\n", err)

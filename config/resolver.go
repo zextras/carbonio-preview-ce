@@ -31,6 +31,10 @@ type Resolved struct {
 	// Application contains all application-layer keys (from Consul KV +
 	// env + registry defaults).
 	Application FrozenMap
+
+	// LogLevel is the raw log level string (env > config.properties > default),
+	// not yet validated.
+	LogLevel string
 }
 
 // Resolve loads the networking properties file from the canonical path
@@ -42,6 +46,7 @@ type Resolved struct {
 //
 // Consul errors propagate immediately (fail-fast contract).
 // A missing properties file is treated as an empty map (not an error).
+// Entries of the file that are not declared keys are dropped with a WARN.
 func Resolve() (Resolved, error) {
 	return resolveWith(NetworkingFilePath)
 }
@@ -51,14 +56,16 @@ func Resolve() (Resolved, error) {
 // string (treated as missing).
 func resolveWith(propPath string) (Resolved, error) {
 	// Step 1 — load networking properties file.
-	var fileValues map[string]string
-	if propPath == "" {
-		fileValues = map[string]string{}
-	} else {
-		var err error
-		fileValues, err = readPropertiesFile(propPath)
+	fileValues := map[string]string{}
+	runtimeValues := map[string]string{}
+	if propPath != "" {
+		all, err := readPropertiesFile(propPath)
 		if err != nil {
 			return Resolved{}, err
+		}
+		fileValues, runtimeValues = splitFileValues(all)
+		if _, statErr := os.Stat(propPath); statErr == nil {
+			slog.Info(fileLoadedMessage(propPath, len(fileValues), len(runtimeValues)))
 		}
 	}
 
@@ -101,6 +108,7 @@ func resolveWith(propPath string) (Resolved, error) {
 	return Resolved{
 		Networking:  FrozenMap{m: netMap},
 		Application: FrozenMap{m: appMap},
+		LogLevel:    resolveLogLevel(runtimeValues[logLevelKey]),
 	}, nil
 }
 
@@ -127,7 +135,9 @@ func resolveServiceDiscoverCoord(envVar, fileKey, defaultVal string, fileValues 
 //  2. Source values (fileValues for networking, kvValues for application)
 //  3. Registry default (only if non-empty)
 //
-// Unregistered keys present in sourceValues are also included (pass-through).
+// Unregistered keys present in sourceValues are also included (pass-through);
+// for the networking namespace sourceValues has already been filtered to
+// declared keys (see splitFileValues).
 func buildFrozenMap(ns Namespace, prefix string, sourceValues map[string]string) map[string]string {
 	result := make(map[string]string)
 
