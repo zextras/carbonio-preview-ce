@@ -36,6 +36,7 @@ SPDX-License-Identifier = "AGPL-3.0-only"
 path = [
   "docs/openapi.yaml",
   "docs/openapi.json",
+  "docs/configs.md",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Zextras <https://www.zextras.com>"

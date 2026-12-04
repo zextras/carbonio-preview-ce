@@ -6,6 +6,7 @@ package config
 
 import (
 	"bytes"
+	"github.com/zextras/carbonio-preview-ce/v4/logging"
 	"log/slog"
 	"strings"
 	"testing"
@@ -38,7 +39,10 @@ func TestParseLogLevel(t *testing.T) {
 		{"", slog.LevelInfo, false},
 		// invalid → error
 		{"verbose", slog.LevelInfo, true},
-		{"TRACE", slog.LevelInfo, true},
+		{"TRACE", logging.LevelTrace, false},
+		{"all", logging.LevelAll, false},
+		{"Fatal", logging.LevelFatal, false},
+		{"off", logging.LevelOff, false},
 		{"42", slog.LevelInfo, true},
 	}
 
@@ -49,10 +53,6 @@ func TestParseLogLevel(t *testing.T) {
 				if err == nil {
 					t.Errorf("parseLogLevel(%q): expected error, got nil", tt.input)
 				} else {
-					// Error message must mention the env var name and the bad value.
-					if !strings.Contains(err.Error(), "PREVIEW_LOG_LEVEL") {
-						t.Errorf("error %q should mention PREVIEW_LOG_LEVEL", err.Error())
-					}
 					if tt.input != "" && !strings.Contains(err.Error(), tt.input) {
 						t.Errorf("error %q should mention the invalid value %q", err.Error(), tt.input)
 					}
@@ -73,7 +73,7 @@ func TestParseLogLevel(t *testing.T) {
 // TestLoadLogLevel_AbsentEnv verifies that a missing PREVIEW_LOG_LEVEL → Info.
 func TestLoadLogLevel_AbsentEnv(t *testing.T) {
 	t.Setenv("PREVIEW_LOG_LEVEL", "")
-	level, err := loadLogLevel()
+	level, err := checkResolvedLogLevel("")
 	if err != nil {
 		t.Fatalf("loadLogLevel with absent env: unexpected error: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestLoadLogLevel_AbsentEnv(t *testing.T) {
 // TestLoadLogLevel_ValidEnv verifies that a valid PREVIEW_LOG_LEVEL is honoured.
 func TestLoadLogLevel_ValidEnv(t *testing.T) {
 	t.Setenv("PREVIEW_LOG_LEVEL", "debug")
-	level, err := loadLogLevel()
+	level, err := checkResolvedLogLevel("")
 	if err != nil {
 		t.Fatalf("loadLogLevel with debug: unexpected error: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestLoadLogLevel_ValidEnv(t *testing.T) {
 // TestLoadLogLevel_InvalidEnv verifies that an invalid PREVIEW_LOG_LEVEL → error.
 func TestLoadLogLevel_InvalidEnv(t *testing.T) {
 	t.Setenv("PREVIEW_LOG_LEVEL", "banana")
-	_, err := loadLogLevel()
+	_, err := checkResolvedLogLevel("")
 	if err == nil {
 		t.Fatal("loadLogLevel with invalid value: expected error, got nil")
 	}
@@ -146,4 +146,9 @@ func TestLevelFiltering_DebugEmittedAtDebug(t *testing.T) {
 	if !strings.Contains(buf.String(), "debug message here") {
 		t.Error("Debug message not logged at Debug level")
 	}
+}
+
+func checkResolvedLogLevel(fileValue string) (slog.Level, error) {
+	value, source := resolveRuntimeValue(logLevelKey, fileValue, "/etc/carbonio/preview/config.properties")
+	return checkLogLevel(value, source)
 }

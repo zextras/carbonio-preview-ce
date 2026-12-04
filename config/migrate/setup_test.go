@@ -26,9 +26,8 @@ func TestRunSetup_NewRunnerError(t *testing.T) {
 		// returns an error and NewRunner fails.
 		iniPath := writeFile(t, dir, "config.ini", "[unterminated\nkey = value\n")
 		paths := Paths{
-			IniPath:    iniPath,
-			PropsPath:  filepath.Join(dir, "config.properties"),
-			DropInPath: filepath.Join(dir, "log-level.conf"),
+			IniPath:   iniPath,
+			PropsPath: filepath.Join(dir, "config.properties"),
 		}
 		err := RunSetup("http://127.0.0.1:8500", paths, "DOCS-TXT")
 		if err == nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/zextras/carbonio-preview-ce/v4/cache"
 	"github.com/zextras/carbonio-preview-ce/v4/config"
 	"github.com/zextras/carbonio-preview-ce/v4/db"
+	"github.com/zextras/carbonio-preview-ce/v4/logging"
 	"github.com/zextras/carbonio-preview-ce/v4/render"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
 )
@@ -167,7 +168,7 @@ func (s *Server) Run() {
 		"storages_timeout", s.cfg.ServiceTimeoutInSeconds,
 		"docs_timeout", s.cfg.ServiceDocsTimeout,
 		"docs_enabled", s.cfg.AreDocsEnabled,
-		"log_level", s.cfg.LogLevel.String(),
+		"log_level", logging.LevelName(s.cfg.LogLevel),
 	)
 
 	go func() {

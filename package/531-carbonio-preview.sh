@@ -15,11 +15,6 @@ export SETUP_CONSUL_TOKEN
   exit 1
 }
 
-# Reload systemd unit files so any log-level drop-in written by --setup above
-# (at /etc/systemd/system/carbonio-preview.service.d/log-level.conf) is picked
-# up before the wrapper's later service restart.
-command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload
-
 # Register service-discover ACL policy/token, write intentions and
 # service-protocol, create systemd override, then restart the service.
 carbonio-preview setup

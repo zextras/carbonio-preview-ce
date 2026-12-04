@@ -291,7 +291,6 @@ func TestOrderedSet_Isolation(t *testing.T) {
 			PropsPath:    filepath.Join(dir, "config.properties"),
 			ConsulURL:    srv.URL,
 			ConsulToken:  "tok",
-			DropInPath:   filepath.Join(dir, "log-level.conf"),
 			MigrationSet: "ce",
 		})
 		if err != nil {
