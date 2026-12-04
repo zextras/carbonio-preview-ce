@@ -332,9 +332,8 @@ func TestRenderMd_SectionOrder(t *testing.T) {
 	markers := []string{
 		"# Default Configuration\n",
 		"\n## Sidecar Config\n",
+		"\n## Logging Config\n",
 		"\n## Networking Config\n",
-		"\n### Other keys in `/etc/carbonio/preview/config.properties`\n",
-		"\n#### Logging\n",
 		"\n## Application Config\n",
 	}
 	prev := -1
@@ -351,11 +350,61 @@ func TestRenderMd_SectionOrder(t *testing.T) {
 	for _, want := range []string{
 		"| `CHECK_TIMEOUT` | `1s` | Timeout of the Consul health check |\n| `CHECK_INTERVAL` | `5s` | Interval between two Consul health checks |\n\n",
 		"| `log.level` | `INFO` | ",
-		"Environment=PREVIEW_LOG_LEVEL=DEBUG",
-		"/etc/systemd/system/carbonio-preview.service.d/90-logging.conf",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	for _, gone := range []string{
+		"Other keys in",
+		"#### Logging",
+		"90-logging.conf",
+		"override.conf",
+		"PREVIEW_LOG_LEVEL=DEBUG",
+	} {
+		if strings.Contains(md, gone) {
+			t.Errorf("removed text %q still present", gone)
+		}
+	}
+}
+
+func TestLoggingConfigSection(t *testing.T) {
+	md := config.ConfigsMd()
+	logStart := strings.Index(md, "## Logging Config\n")
+	netStart := strings.Index(md, "## Networking Config\n")
+	if logStart < 0 || netStart < 0 || logStart > netStart {
+		t.Fatalf("Logging Config must precede Networking Config (log=%d net=%d)", logStart, netStart)
+	}
+	section := md[logStart:netStart]
+	want := "## Logging Config\n\n" +
+		"Logs are visible by default with `journalctl -u carbonio-preview`.\n\n" +
+		"Overridable by `/etc/carbonio/preview/config.properties`\n\n" +
+		"| Key | Default | Description |\n| --- | ------- | ----------- |\n" +
+		"| `log.level` | `INFO` | "
+	if !strings.HasPrefix(section, want) {
+		t.Errorf("unexpected Logging Config section:\n%s", section)
+	}
+	if strings.Count(section, "\n| `") != 1 {
+		t.Errorf("expected exactly one row in Logging Config:\n%s", section)
+	}
+}
+
+func TestLoggingConfigSection_Synthetic(t *testing.T) {
+	md := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "log.level", Namespace: "runtime", Default: "INFO", Description: "level"},
+		{Key: "net.host", Namespace: "networking", Default: "h"},
+	}))
+	want := "## Logging Config\n\nLogs are visible by default with `journalctl -u carbonio-svc`.\n\n" +
+		"Overridable by `/etc/carbonio/svc/config.properties`\n\n" +
+		"| Key | Default | Description |\n| --- | ------- | ----------- |\n| `log.level` | `INFO` | level |\n\n## Networking Config\n"
+	if !strings.Contains(md, want) {
+		t.Errorf("want %q in:\n%s", want, md)
+	}
+
+	noLog := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "net.host", Namespace: "networking", Default: "h"},
+	}))
+	if strings.Contains(noLog, "Logging Config") {
+		t.Errorf("Logging Config must be omitted without runtime keys:\n%s", noLog)
 	}
 }

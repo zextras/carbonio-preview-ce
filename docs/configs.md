@@ -17,6 +17,16 @@ The service-discover hcl is generated from a packaged template by `carbonio-prev
 | `CHECK_TIMEOUT` | `1s` | Timeout of the Consul health check |
 | `CHECK_INTERVAL` | `5s` | Interval between two Consul health checks |
 
+## Logging Config
+
+Logs are visible by default with `journalctl -u carbonio-preview`.
+
+Overridable by `/etc/carbonio/preview/config.properties`
+
+| Key | Default | Description |
+| --- | ------- | ----------- |
+| `log.level` | `INFO` | Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value stops the service at startup, whether it comes from config.properties or from PREVIEW_LOG_LEVEL. |
+
 ## Networking Config
 
 Overridable by `/etc/carbonio/preview/config.properties`
@@ -37,31 +47,6 @@ Keys are written without the `networking-config.` prefix.
 | `carbonio.storages.host` | `127.78.0.6` | Hostname or IP of the carbonio-storages service. |
 | `carbonio.storages.port` | `20000` | Port of the carbonio-storages service. |
 | `carbonio.storages.protocol` | `http` | Protocol (http/https) used to reach carbonio-storages. |
-
-### Other keys in `/etc/carbonio/preview/config.properties`
-
-Environment variables still win over this file. A restart is needed.
-
-Keys that cannot be applied are ignored, with a warning in the journal: blank values, keys not declared in this document, keys written with the `networking-config.` prefix and Consul KV keys (see Application Config).
-
-#### Logging
-
-| Key | Default | Description |
-| --- | ------- | ----------- |
-| `log.level` | `INFO` | Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value stops the service at startup, whether it comes from config.properties or from PREVIEW_LOG_LEVEL. |
-
-The environment variable `PREVIEW_LOG_LEVEL` takes precedence over `log.level`. An invalid value stops the service at startup, whichever of the two it comes from; only the value that wins is checked.
-
-Logs go to stderr and are collected by journald: `journalctl -u carbonio-preview`.
-
-To set the level through the environment variable instead, create a separately named systemd drop-in, `/etc/systemd/system/carbonio-preview.service.d/90-logging.conf`:
-
-```ini
-[Service]
-Environment=PREVIEW_LOG_LEVEL=DEBUG
-```
-
-Then run `systemctl daemon-reload` and restart the service. Do not use `override.conf`: setup rewrites it.
 
 ## Application Config
 

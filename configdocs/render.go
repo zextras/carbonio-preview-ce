@@ -188,6 +188,15 @@ func RenderMd(d Docs) string {
 		appendMdTable(&sb, sidecar)
 	}
 
+	if len(runtime.Entries) > 0 {
+		sb.WriteString("## Logging Config\n\n")
+		sb.WriteString("Logs are visible by default with `journalctl -u " + d.ServiceName + "`.\n\n")
+		sb.WriteString("Overridable by `")
+		sb.WriteString(configPropertiesPath)
+		sb.WriteString("`\n\n")
+		appendMdTable(&sb, runtime)
+	}
+
 	if len(net.Entries) > 0 {
 		sb.WriteString("## Networking Config\n\n")
 		sb.WriteString("Overridable by `")
@@ -195,16 +204,6 @@ func RenderMd(d Docs) string {
 		sb.WriteString("`\n\n")
 		sb.WriteString("Keys are written without the `networking-config.` prefix.\n\n")
 		appendMdTable(&sb, net)
-
-		sb.WriteString("### Other keys in `")
-		sb.WriteString(configPropertiesPath)
-		sb.WriteString("`\n\n")
-		sb.WriteString("Environment variables still win over this file. A restart is needed.\n\n")
-		sb.WriteString("Keys that cannot be applied are ignored, with a warning in the journal: blank values, keys not declared in this document, keys written with the `networking-config.` prefix and Consul KV keys (see Application Config).\n\n")
-
-		if len(runtime.Entries) > 0 {
-			appendLogging(&sb, d, runtime)
-		}
 	}
 
 	if len(app.Entries) > 0 {
@@ -214,19 +213,6 @@ func RenderMd(d Docs) string {
 	}
 
 	return sb.String()
-}
-
-func appendLogging(sb *strings.Builder, d Docs, runtime SectionDoc) {
-	envVar := strings.ToUpper(d.ShortName) + "_LOG_LEVEL"
-	dropIn := "/etc/systemd/system/" + d.ServiceName + ".service.d/90-logging.conf"
-
-	sb.WriteString("#### Logging\n\n")
-	appendMdTable(sb, runtime)
-	sb.WriteString("The environment variable `" + envVar + "` takes precedence over `log.level`. An invalid value stops the service at startup, whichever of the two it comes from; only the value that wins is checked.\n\n")
-	sb.WriteString("Logs go to stderr and are collected by journald: `journalctl -u " + d.ServiceName + "`.\n\n")
-	sb.WriteString("To set the level through the environment variable instead, create a separately named systemd drop-in, `" + dropIn + "`:\n\n")
-	sb.WriteString("```ini\n[Service]\nEnvironment=" + envVar + "=DEBUG\n```\n\n")
-	sb.WriteString("Then run `systemctl daemon-reload` and restart the service. Do not use `override.conf`: setup rewrites it.\n\n")
 }
 
 // appendMdTable renders a single Markdown pipe-table section, identical to
