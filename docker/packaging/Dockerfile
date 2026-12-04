@@ -12,6 +12,9 @@ RUN mkdir -p staging && \
     cp -r cache staging/ && \
     cp -r cmd staging/ && \
     cp -r config staging/ && \
+    cp -r configdocs staging/ && \
+    cp -r db staging/ && \
+    cp -r logging staging/ && \
     cp -r render staging/ && \
     cp -r server staging/ && \
     cp -r storage staging/ && \
