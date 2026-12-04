@@ -48,9 +48,9 @@ Keys that cannot be applied are ignored, with a warning in the journal: blank va
 
 | Key | Default | Description |
 | --- | ------- | ----------- |
-| `log.level` | `INFO` | Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value stops the service at startup. |
+| `log.level` | `INFO` | Log level: debug, info, warn (or warning), error or critical (case-insensitive; critical is logged as error). An invalid value is ignored with a warning. |
 
-The environment variable `PREVIEW_LOG_LEVEL` takes precedence over `log.level`.
+The environment variable `PREVIEW_LOG_LEVEL` takes precedence over `log.level`; an invalid `PREVIEW_LOG_LEVEL` stops the service at startup.
 
 Logs go to stderr and are collected by journald: `journalctl -u carbonio-preview`.
 

@@ -19,6 +19,7 @@ func TestIgnoredFileKeyWarning(t *testing.T) {
 		{"blank beats unknown", "foo.bar", "", "'foo.bar' in config.properties has a blank value and is ignored"},
 		{"declared networking", "carbonio.service.port", "10001", ""},
 		{"declared runtime", "log.level", "debug", ""},
+		{"invalid log level", "log.level", "banana", "'log.level' in config.properties is ignored: 'banana' is not a valid log level"},
 		{"networking prefix", "networking-config.carbonio.service.port", "1", "'networking-config.carbonio.service.port' in config.properties is ignored: write declared networking keys without the networking-config. prefix"},
 		{"application prefix", "application-config.cache-max-mb", "1", "'application-config.cache-max-mb' in config.properties is ignored: application keys belong to Consul KV (carbonio-preview/...)"},
 		{"registered application key", "cache-max-mb", "1", "'cache-max-mb' in config.properties is ignored: application keys belong to Consul KV (carbonio-preview/...)"},
@@ -132,14 +133,24 @@ func TestResolve_LogLevelPrecedence(t *testing.T) {
 			t.Errorf("level = %v, %v; want Info", lvl, err)
 		}
 	})
-	t.Run("invalid file value is rejected like an invalid env value", func(t *testing.T) {
+	t.Run("invalid file value falls back to the default", func(t *testing.T) {
 		t.Setenv(LogLevelEnv, "")
 		r, err := resolveWithConsulServer(t, writeProps(t, "log.level=banana\n"), srv)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if lvl, err := parseLogLevel(r.LogLevel); err != nil || lvl != slog.LevelInfo {
+			t.Errorf("level = %v, %v; want Info", lvl, err)
+		}
+	})
+	t.Run("invalid env value still errors", func(t *testing.T) {
+		t.Setenv(LogLevelEnv, "banana")
+		r, err := resolveWithConsulServer(t, withFile, srv)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := parseLogLevel(r.LogLevel); err == nil {
-			t.Error("expected an error for an invalid log.level")
+			t.Error("expected an error for an invalid PREVIEW_LOG_LEVEL")
 		}
 	})
 }
