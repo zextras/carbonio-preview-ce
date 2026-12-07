@@ -1,3 +1,9 @@
+## [4.1.8](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.7...v4.1.8) (2026-12-07)
+
+### Bug Fixes
+
+* **config:** [CO-4972] make config.properties a declared-keys-only layer with the Quarkus-like logging keys ([#225](https://github.com/zextras/carbonio-preview-ce/issues/225)) ([5582513](https://github.com/zextras/carbonio-preview-ce/commit/558251388a65a8ff15fa3c2252b2186e45cc5adc))
+
 ## [4.1.7](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.6...v4.1.7) (2026-11-30)
 
 ### Bug Fixes
