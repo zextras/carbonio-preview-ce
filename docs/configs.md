@@ -22,7 +22,7 @@ Overridable by `/etc/carbonio/preview/config.properties`
 | `log.level` | `INFO` | Root log level: OFF, FATAL, ERROR, WARN, INFO, DEBUG, TRACE or ALL |
 | `log.console.format` | `%d{yyyy-MM-dd HH:mm:ss,SSS} %-5p [%c] %s%n` | Format of the console lines (journald); %d{...} sets the date and time; supported: %d, %p, %c, %s, %m, %h, %H, %N, %i, %n, %% |
 | `log.file.enabled` | `false` | Enables the log file |
-| `log.file.path` | `/var/log/carbonio/preview/preview.log` | Path of the log file, relative to the working directory of the service unless absolute |
+| `log.file.path` | `/var/log/carbonio/preview/preview.log` | Path of the log file; must be writable by the user the service runs as |
 | `log.file.format` | `%d{yyyy-MM-dd HH:mm:ss,SSS} %h %N[%i] %-5p [%c] %s%n` | Format of the log file lines; %d{...} sets the date and time; supported: %d, %p, %c, %s, %m, %h, %H, %N, %i, %n, %% |
 | `log.file.rotation.max-file-size` | `10M` | Size at which the log file is rotated |
 | `log.file.rotation.max-backup-index` | `5` | Number of rotated log files kept |

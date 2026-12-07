@@ -270,7 +270,7 @@ func registerCEKeys() {
 			Key:         "log.file.path",
 			Namespace:   NamespaceRuntime,
 			Default:     "/var/log/carbonio/preview/preview.log",
-			Description: "Path of the log file, relative to the working directory of the service unless absolute",
+			Description: "Path of the log file; must be writable by the user the service runs as",
 		},
 		{
 			Key:         "log.file.format",
