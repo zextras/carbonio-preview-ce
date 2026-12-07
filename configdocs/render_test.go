@@ -296,3 +296,146 @@ func TestRenderMd_TrailingNewline(t *testing.T) {
 			md, md[max(0, len(md)-10):])
 	}
 }
+
+func TestDescriptionColumn_PresentOnlyWhenSomeEntryHasOne(t *testing.T) {
+	with := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "a", Namespace: "application", Default: "1", Description: "explained"},
+		{Key: "b", Namespace: "application", Default: "2"},
+	}))
+	if !strings.Contains(with, "| Key | Default | Description |\n| --- | ------- | ----------- |\n") {
+		t.Errorf("expected Description column; got:\n%s", with)
+	}
+	if !strings.Contains(with, "| `carbonio-svc/a` | `1` | explained |\n| `carbonio-svc/b` | `2` |  |\n") {
+		t.Errorf("unexpected rows; got:\n%s", with)
+	}
+
+	without := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "a", Namespace: "application", Default: "1"},
+	}))
+	if strings.Contains(without, "Description") {
+		t.Errorf("expected no Description column; got:\n%s", without)
+	}
+}
+
+func TestDescriptionColumn_AfterIfNotSet(t *testing.T) {
+	md := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "a", Namespace: "application", IfNotPresent: "note", Description: "d"},
+	}))
+	want := "| Key | Default | If not set | Description |\n| --- | ------- | ---------- | ----------- |\n| `carbonio-svc/a` | *(not set)* | note | d |\n\n"
+	if !strings.Contains(md, want) {
+		t.Errorf("want table %q in:\n%s", want, md)
+	}
+}
+
+func TestRenderMd_SectionOrder(t *testing.T) {
+	md := config.ConfigsMd()
+	markers := []string{
+		"# Default Configuration\n",
+		"\n## Sidecar Config\n",
+		"\n## Logging Config\n",
+		"\n## Networking Config\n",
+		"\n## Application Config\n",
+	}
+	prev := -1
+	for _, m := range markers {
+		i := strings.Index(md, m)
+		if i < 0 {
+			t.Fatalf("marker %q missing", m)
+		}
+		if i <= prev {
+			t.Errorf("marker %q out of order", m)
+		}
+		prev = i
+	}
+	for _, want := range []string{
+		"| `CHECK_TIMEOUT` | `1s` | Timeout of the Consul health check |\n| `CHECK_INTERVAL` | `5s` | Interval between two Consul health checks |\n\n",
+		"| `log.level` | `INFO` | ",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, gone := range []string{
+		"Other keys in",
+		"#### Logging",
+		"90-logging.conf",
+		"override.conf",
+		"PREVIEW_LOG_LEVEL=DEBUG",
+	} {
+		if strings.Contains(md, gone) {
+			t.Errorf("removed text %q still present", gone)
+		}
+	}
+}
+
+func TestLoggingConfigSection(t *testing.T) {
+	md := config.ConfigsMd()
+	logStart := strings.Index(md, "## Logging Config\n")
+	netStart := strings.Index(md, "## Networking Config\n")
+	if logStart < 0 || netStart < 0 || logStart > netStart {
+		t.Fatalf("Logging Config must precede Networking Config (log=%d net=%d)", logStart, netStart)
+	}
+	section := md[logStart:netStart]
+	want := "## Logging Config\n\n" +
+		"Logs are visible by default with `journalctl -u carbonio-preview`.\n\n" +
+		"Overridable by `/etc/carbonio/preview/config.properties`\n\n" +
+		"| Key | Default | Description |\n| --- | ------- | ----------- |\n" +
+		"| `log.level` | `INFO` | "
+	if !strings.HasPrefix(section, want) {
+		t.Errorf("unexpected Logging Config section:\n%s", section)
+	}
+	var keys []string
+	for _, line := range strings.Split(section, "\n") {
+		if strings.HasPrefix(line, "| `") {
+			keys = append(keys, strings.SplitN(line, "`", 3)[1])
+		}
+	}
+	wantKeys := []string{
+		"log.level", "log.console.format", "log.file.enabled", "log.file.path",
+		"log.file.format", "log.file.rotation.max-file-size", "log.file.rotation.max-backup-index",
+	}
+	if strings.Join(keys, ",") != strings.Join(wantKeys, ",") {
+		t.Errorf("Logging Config keys = %v, want %v", keys, wantKeys)
+	}
+}
+
+func TestLoggingConfigSection_Synthetic(t *testing.T) {
+	md := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "log.level", Namespace: "runtime", Default: "INFO", Description: "level"},
+		{Key: "net.host", Namespace: "networking", Default: "h"},
+	}))
+	want := "## Logging Config\n\nLogs are visible by default with `journalctl -u carbonio-svc`.\n\n" +
+		"Overridable by `/etc/carbonio/svc/config.properties`\n\n" +
+		"| Key | Default | Description |\n| --- | ------- | ----------- |\n| `log.level` | `INFO` | level |\n\n## Networking Config\n"
+	if !strings.Contains(md, want) {
+		t.Errorf("want %q in:\n%s", want, md)
+	}
+
+	noLog := configdocs.RenderMd(configdocs.BuildDocs("carbonio-svc", "svc", []configdocs.RawKey{
+		{Key: "net.host", Namespace: "networking", Default: "h"},
+	}))
+	if strings.Contains(noLog, "Logging Config") {
+		t.Errorf("Logging Config must be omitted without runtime keys:\n%s", noLog)
+	}
+}
+
+func TestConfigsMd_NoSPDXHeaderAndNoPrefixSentence(t *testing.T) {
+	md := config.ConfigsMd()
+	if strings.HasPrefix(md, "<!--") || strings.Contains(md, "SPDX") {
+		t.Error("generated docs must not carry an SPDX header")
+	}
+	if strings.Contains(md, "Keys are written") {
+		t.Error("the networking prefix sentence must be gone")
+	}
+	var order []string
+	for _, h := range []string{"## Sidecar Config", "## Logging Config", "## Networking Config", "## Application Config"} {
+		i := strings.Index(md, h)
+		if i < 0 {
+			t.Fatalf("section %q missing", h)
+		}
+		order = append(order, h)
+		if len(order) > 1 && i < strings.Index(md, order[len(order)-2]) {
+			t.Errorf("section %q out of order", h)
+		}
+	}
+}

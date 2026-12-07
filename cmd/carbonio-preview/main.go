@@ -9,13 +9,13 @@
 //
 // Configuration is loaded from the extensions-equivalent chain:
 //   - Registry defaults
-//   - /etc/carbonio/preview/config.properties  (networking layer)
+//   - /etc/carbonio/preview/config.properties  (networking layer, log.level)
 //   - Consul KV carbonio-preview/?recurse       (application layer)
-//   - Environment variables: NETWORKING_CONFIG_* / APPLICATION_CONFIG_*
+//   - Environment variables: NETWORKING_CONFIG_* / APPLICATION_CONFIG_* /
+//     PREVIEW_LOG_LEVEL (overrides log.level)
 //
 // Process-level variables (not part of the chain):
 //
-//   - PREVIEW_LOG_LEVEL:             log verbosity (default: info)
 //   - PREVIEW_PDFIUM_WORKER_PATH:    override path to the pdfium-worker binary
 //
 // Setup mode:

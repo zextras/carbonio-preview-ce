@@ -47,6 +47,25 @@ func EnvName(prefix, key string) string {
 	return combined
 }
 
+// RuntimeEnvPrefix is the environment prefix of the runtime keys (log.*).
+const RuntimeEnvPrefix = "PREVIEW_"
+
+// RuntimeEnvName returns the environment variable that overrides a runtime key:
+// RuntimeEnvPrefix plus the key upper-cased, every non-alphanumeric character
+// replaced by '_' (log.file.rotation.max-file-size → PREVIEW_LOG_FILE_ROTATION_MAX_FILE_SIZE).
+func RuntimeEnvName(key string) string {
+	var sb strings.Builder
+	sb.WriteString(RuntimeEnvPrefix)
+	for _, r := range strings.ToUpper(key) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			sb.WriteRune(r)
+		} else {
+			sb.WriteByte('_')
+		}
+	}
+	return sb.String()
+}
+
 // KvPath converts a dot-notation application key to its Consul KV path.
 // The path is prefixed with "carbonio-preview/" and every '.' is replaced
 // with '/'.

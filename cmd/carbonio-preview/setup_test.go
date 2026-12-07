@@ -234,7 +234,6 @@ func TestSetupEndToEnd_RunsOnlyCEMigrations(t *testing.T) {
 	paths := migrate.Paths{
 		IniPath:      iniPath,
 		PropsPath:    filepath.Join(dir, "config.properties"),
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce", // hardcoded, matching main.go (dev-only, not KV config)
 	}
 	if err := migrate.RunSetup(srv.URL, paths, config.ConfigsMd()); err != nil {

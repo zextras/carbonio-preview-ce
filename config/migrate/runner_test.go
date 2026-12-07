@@ -17,155 +17,6 @@ import (
 	"testing"
 )
 
-// ── runDropInEnvEntries filesystem-error arms ─────────────────────────────────
-//
-// Note: the write/close/chmod arms of runDropInEnvEntries (writing to the
-// just-created temp file, closing it, and chmod-ing it) are NOT covered here.
-// They are only reachable via fault injection on a file the function itself just
-// created successfully in a writable directory — there is no portable,
-// non-root way to make those specific syscalls fail without faking the
-// filesystem. The MkdirAll, CreateTemp, and rename arms ARE covered below.
-
-// genericDropInBootstrap returns a literal, framework-only fixture equivalent
-// in shape to a real drop-in bootstrap (log.level → PREVIEW_LOG_LEVEL), used
-// so these framework-mechanics tests don't need to import a concrete
-// migration set (that would defeat the point of moving CE's bootstrap out of
-// this package into config/migrate/cemig).
-func genericDropInBootstrap() Bootstrap {
-	return Bootstrap{
-		Name: "V1__GenericDropIn",
-		DropInEnvEntries: map[string]string{
-			"log.level": "PREVIEW_LOG_LEVEL",
-		},
-	}
-}
-
-// TestRunDropInEnvEntries_MkdirAllFails covers the MkdirAll-error arm: the
-// drop-in destination's parent cannot be created because an ancestor path
-// component is a regular file (not a directory).
-func TestRunDropInEnvEntries_MkdirAllFails(t *testing.T) {
-	withCleanRegistry(t, func() {
-		dir := t.TempDir()
-		// Create a regular file where a directory is expected in the path.
-		blocker := writeFile(t, dir, "blocker", "x")
-		// dest's parent is <blocker>/sub — MkdirAll must fail (blocker is a file).
-		dropInPath := filepath.Join(blocker, "sub", "log-level.conf")
-
-		iniPath := writeFile(t, dir, "config.ini", "[log]\nlevel = debug\n")
-		srv := newOKConsul(t)
-
-		if err := RegisterBootstrap("ce", genericDropInBootstrap()); err != nil {
-			t.Fatalf("register: %v", err)
-		}
-		runner, err := NewRunner(Paths{
-			IniPath:      iniPath,
-			PropsPath:    filepath.Join(dir, "config.properties"),
-			ConsulURL:    srv.URL,
-			DropInPath:   dropInPath,
-			MigrationSet: "ce",
-		})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		// runBootstrap via runDropInEnvEntries must hit the MkdirAll error arm and
-		// return 0 migrated for the drop-in; the log.level key must therefore
-		// survive in the ini (retryable on next run).
-		n := runner.runDropInEnvEntries(genericDropInBootstrap())
-		if n != 0 {
-			t.Errorf("runDropInEnvEntries=%d, want 0 on MkdirAll failure", n)
-		}
-		if _, ok := runner.ini.get("log.level"); !ok {
-			t.Error("log.level must survive in ini when drop-in write fails (retryable)")
-		}
-	})
-}
-
-// TestRunDropInEnvEntries_RenameFails covers the rename-error arm by making the
-// drop-in parent directory read-only AFTER MkdirAll would have succeeded: we
-// pre-create the parent dir, chmod it 0555, so CreateTemp inside it fails.
-func TestRunDropInEnvEntries_CreateTempFails(t *testing.T) {
-	skipIfRoot(t)
-	withCleanRegistry(t, func() {
-		dir := t.TempDir()
-		parent := filepath.Join(dir, "ro")
-		if err := os.MkdirAll(parent, 0o755); err != nil {
-			t.Fatalf("mkdir parent: %v", err)
-		}
-		if err := os.Chmod(parent, 0o555); err != nil {
-			t.Fatalf("chmod parent: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
-		dropInPath := filepath.Join(parent, "log-level.conf")
-
-		iniPath := writeFile(t, dir, "config.ini", "[log]\nlevel = debug\n")
-		srv := newOKConsul(t)
-		if err := RegisterBootstrap("ce", genericDropInBootstrap()); err != nil {
-			t.Fatalf("register: %v", err)
-		}
-		runner, err := NewRunner(Paths{
-			IniPath:      iniPath,
-			PropsPath:    filepath.Join(dir, "config.properties"),
-			ConsulURL:    srv.URL,
-			DropInPath:   dropInPath,
-			MigrationSet: "ce",
-		})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		n := runner.runDropInEnvEntries(genericDropInBootstrap())
-		if n != 0 {
-			t.Errorf("runDropInEnvEntries=%d, want 0 on CreateTemp failure", n)
-		}
-		// Nothing should have been written into the read-only parent.
-		if _, err := os.Stat(dropInPath); !os.IsNotExist(err) {
-			t.Error("drop-in must not have been created in a read-only directory")
-		}
-	})
-}
-
-// TestRunDropInEnvEntries_RenameFails covers the rename-error arm: the temp file
-// is created and written successfully (parent dir writable), but the destination
-// path is a pre-existing directory, so os.Rename(tmp, dest) fails. The drop-in
-// keys must survive in the ini (retryable).
-func TestRunDropInEnvEntries_RenameFails(t *testing.T) {
-	withCleanRegistry(t, func() {
-		dir := t.TempDir()
-		// dest is a DIRECTORY → rename of a file onto it fails.
-		dropInPath := filepath.Join(dir, "log-level.conf")
-		if err := os.MkdirAll(dropInPath, 0o755); err != nil {
-			t.Fatalf("mkdir dest dir: %v", err)
-		}
-
-		iniPath := writeFile(t, dir, "config.ini", "[log]\nlevel = debug\n")
-		srv := newOKConsul(t)
-		if err := RegisterBootstrap("ce", genericDropInBootstrap()); err != nil {
-			t.Fatalf("register: %v", err)
-		}
-		runner, err := NewRunner(Paths{
-			IniPath:      iniPath,
-			PropsPath:    filepath.Join(dir, "config.properties"),
-			ConsulURL:    srv.URL,
-			DropInPath:   dropInPath,
-			MigrationSet: "ce",
-		})
-		if err != nil {
-			t.Fatalf("NewRunner: %v", err)
-		}
-		n := runner.runDropInEnvEntries(genericDropInBootstrap())
-		if n != 0 {
-			t.Errorf("runDropInEnvEntries=%d, want 0 on rename failure", n)
-		}
-		if _, ok := runner.ini.get("log.level"); !ok {
-			t.Error("log.level must survive in ini when rename fails (retryable)")
-		}
-		// No stray temp files should be left in the dir.
-		matches, _ := filepath.Glob(filepath.Join(dir, "drop-in-*.conf.tmp"))
-		if len(matches) != 0 {
-			t.Errorf("temp file not cleaned up after rename failure: %v", matches)
-		}
-	})
-}
-
 // ── Run() save-error arms ─────────────────────────────────────────────────────
 
 // TestRun_PropertiesSaveError covers the Run() arm where r.net.dirty is true but
@@ -207,7 +58,6 @@ func TestRun_PropertiesSaveError(t *testing.T) {
 			IniPath:      iniPath,
 			PropsPath:    propsPath,
 			ConsulURL:    srv.URL,
-			DropInPath:   filepath.Join(dir, "log-level.conf"),
 			MigrationSet: "ce",
 		})
 		if err != nil {
@@ -253,7 +103,6 @@ func TestRun_IniSaveError(t *testing.T) {
 			IniPath:      iniPath,
 			PropsPath:    filepath.Join(dir, "config.properties"),
 			ConsulURL:    srv.URL,
-			DropInPath:   filepath.Join(dir, "log-level.conf"),
 			MigrationSet: "ce",
 		})
 		if err != nil {
@@ -300,7 +149,6 @@ func TestRun_IniSaveToError(t *testing.T) {
 			IniPath:      iniPath,
 			PropsPath:    filepath.Join(dir, "config.properties"),
 			ConsulURL:    srv.URL,
-			DropInPath:   filepath.Join(dir, "log-level.conf"),
 			MigrationSet: "ce",
 		})
 		if err != nil {
@@ -324,10 +172,9 @@ func TestRun_NoMigrations(t *testing.T) {
 		dir := t.TempDir()
 		srv := newOKConsul(t)
 		runner, err := NewRunner(Paths{
-			IniPath:    filepath.Join(dir, "no.ini"),
-			PropsPath:  filepath.Join(dir, "config.properties"),
-			ConsulURL:  srv.URL,
-			DropInPath: filepath.Join(dir, "log-level.conf"),
+			IniPath:   filepath.Join(dir, "no.ini"),
+			PropsPath: filepath.Join(dir, "config.properties"),
+			ConsulURL: srv.URL,
 		})
 		if err != nil {
 			t.Fatalf("NewRunner: %v", err)
@@ -625,7 +472,6 @@ func newMoveRunner(t *testing.T, consulURL string) *Runner {
 		PropsPath:    filepath.Join(dir, "config.properties"),
 		ConsulURL:    consulURL,
 		ConsulToken:  "tok",
-		DropInPath:   filepath.Join(dir, "log-level.conf"),
 		MigrationSet: "ce",
 	})
 	if err != nil {
@@ -876,7 +722,6 @@ func TestRunSetup_KVMovesRequireToken(t *testing.T) {
 		paths := Paths{
 			IniPath:      filepath.Join(dir, "no.ini"),
 			PropsPath:    filepath.Join(dir, "config.properties"),
-			DropInPath:   filepath.Join(dir, "log-level.conf"),
 			MigrationSet: "ce",
 		}
 		// The gate must trip before any Consul contact — a dead URL is fine.
