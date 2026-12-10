@@ -1,3 +1,5 @@
+## [4.1.9](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.8...v4.1.9) (2026-12-10)
+
 ## [4.1.8](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.7...v4.1.8) (2026-12-07)
 
 ### Bug Fixes
