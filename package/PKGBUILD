@@ -70,7 +70,7 @@ source=(
   "policies.json"
   "service-protocol.json"
   "carbonio-preview-ce-src.tar.gz"
-  "pdfium-linux-x64.tgz::https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F7881/pdfium-linux-x64.tgz"
+  "pdfium-linux-x64.tgz::https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-linux-x64.tgz"
   "sharp-libvips-x64.tgz::https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.0.tgz"
   "sharp-libvips-arm64.tgz::https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.0.tgz"
   "sharp-libvips-dev.tgz::https://registry.npmjs.org/@img/sharp-libvips-dev/-/sharp-libvips-dev-1.3.0.tgz"
@@ -106,7 +106,7 @@ _build_go_ce() {
     aarch64) GOARCH=arm64; VARCH=arm64 ;;
   esac
 
-  wget "https://go.dev/dl/go1.25.11.linux-${GOARCH}.tar.gz" -O /tmp/go.tar.gz
+  wget "https://go.dev/dl/go1.26.12.linux-${GOARCH}.tar.gz" -O /tmp/go.tar.gz
   rm -rf /usr/local/go
   tar -C /usr/local -xzf /tmp/go.tar.gz
 
@@ -132,7 +132,7 @@ libdir=${srcdir}/pdfium/lib
 includedir=${srcdir}/pdfium/include
 Name: PDFium
 Description: PDFium library
-Version: 7881
+Version: 8193
 Libs: -L${srcdir}/pdfium/lib -lpdfium
 Cflags: -I${srcdir}/pdfium/include
 EOF

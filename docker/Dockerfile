@@ -1,9 +1,9 @@
-# syntax=docker/dockerfile:1.25
+# syntax=docker/dockerfile:1.29
 # SPDX-FileCopyrightText: 2025 Zextras <https://www.zextras.com>
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Two-stage Go image for carbonio-preview-ce.
-# Builder: golang:1.25-bookworm running on TARGETPLATFORM (native per arch).
+# Builder: golang:1.26-bookworm running on TARGETPLATFORM (native per arch).
 # Runtime: debian:bookworm-slim + apt libvips42 + libpdfium.so.
 # Multi-arch: TARGETARCH drives the pdfium download; the builder runs natively
 # under QEMU for arm64 so CGO links against the correct arch libraries.
@@ -40,14 +40,14 @@ RUN set -eux; \
     esac; \
     mkdir -p /staging/pdfium; \
     wget -q \
-      "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F7881/pdfium-linux-${PDFARCH}.tgz" \
+      "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-linux-${PDFARCH}.tgz" \
       -O /tmp/pdfium.tgz; \
     tar -xzf /tmp/pdfium.tgz -C /staging/pdfium; \
     rm /tmp/pdfium.tgz
 
 # Synthesize pdfium.pc so that go-pdfium CGO can find the library.
 RUN mkdir -p /usr/local/lib/pkgconfig && \
-    printf 'prefix=/staging/pdfium\nlibdir=/staging/pdfium/lib\nincludedir=/staging/pdfium/include\nName: PDFium\nDescription: PDFium library\nVersion: 7881\nLibs: -L/staging/pdfium/lib -lpdfium\nCflags: -I/staging/pdfium/include\n' \
+    printf 'prefix=/staging/pdfium\nlibdir=/staging/pdfium/lib\nincludedir=/staging/pdfium/include\nName: PDFium\nDescription: PDFium library\nVersion: 8193\nLibs: -L/staging/pdfium/lib -lpdfium\nCflags: -I/staging/pdfium/include\n' \
         > /usr/local/lib/pkgconfig/pdfium.pc
 
 WORKDIR /src
