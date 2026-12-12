@@ -14,7 +14,7 @@
 ARG TARGETPLATFORM
 ARG TARGETARCH
 
-FROM --platform=${TARGETPLATFORM} golang:1.26-bookworm AS builder
+FROM --platform=${TARGETPLATFORM} golang:1.27-bookworm AS builder
 
 ARG TARGETARCH
 
