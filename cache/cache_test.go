@@ -203,3 +203,28 @@ func TestOverwrite_GrowsPastBudget_EvictsToFit(t *testing.T) {
 		t.Errorf("after overwrite used=%d exceeds budget=100", used)
 	}
 }
+
+func TestStats_NilCacheIsZero(t *testing.T) {
+	var c *Cache
+	if e, b, cap, ev := c.Stats(); e != 0 || b != 0 || cap != 0 || ev != 0 {
+		t.Errorf("nil Stats = %d %d %d %d, want zeros", e, b, cap, ev)
+	}
+}
+
+func TestStats_CountsEntriesBytesAndEvictions(t *testing.T) {
+	withClock(t, 0)
+	c := New(100)
+	c.Put("a", Entry{Body: make([]byte, 40)})
+	c.Put("b", Entry{Body: make([]byte, 40)})
+	if e, b, cap, ev := c.Stats(); e != 2 || b != 80 || cap != 100 || ev != 0 {
+		t.Fatalf("Stats = %d %d %d %d, want 2 80 100 0", e, b, cap, ev)
+	}
+	c.Put("c", Entry{Body: make([]byte, 40)})
+	if e, b, _, ev := c.Stats(); e != 2 || b != 80 || ev != 1 {
+		t.Fatalf("after eviction Stats entries=%d bytes=%d evictions=%d, want 2 80 1", e, b, ev)
+	}
+	c.Put("huge", Entry{Body: make([]byte, 500)})
+	if _, _, _, ev := c.Stats(); ev != 1 {
+		t.Errorf("an oversized skipped entry must not count as an eviction, got %d", ev)
+	}
+}
