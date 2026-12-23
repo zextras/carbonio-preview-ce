@@ -86,3 +86,11 @@ func (s Scrape) Series(name string) []map[string]string {
 	}
 	return out
 }
+
+func (s Scrape) Sum(name string, labels map[string]string) float64 {
+	m := s.find(name, labels)
+	if m == nil || m.Histogram == nil {
+		return 0
+	}
+	return m.GetHistogram().GetSampleSum()
+}
