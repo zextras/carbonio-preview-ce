@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,26 @@ type blockingUploadStore struct{ controllableStore }
 func (s *blockingUploadStore) StoreData(ctx context.Context, _ string, _ int, _ string, _ string, _ []byte) (string, error) {
 	<-ctx.Done()
 	return "", ctx.Err()
+}
+
+type midCopyFailStore struct {
+	controllableStore
+	onFail func()
+}
+
+type failingReader struct{ onFail func() }
+
+func (r failingReader) Read([]byte) (int, error) {
+	if r.onFail != nil {
+		r.onFail()
+	}
+	return 0, errors.New("connection reset")
+}
+
+func (failingReader) Close() error { return nil }
+
+func (s *midCopyFailStore) RetrieveDataStreaming(context.Context, string, int, string, string) (io.ReadCloser, error) {
+	return failingReader{onFail: s.onFail}, nil
 }
 
 func videoJobCount(t *testing.T, result string) float64 {
@@ -243,6 +265,129 @@ func TestVideoJobMetrics(t *testing.T) {
 		}
 		if got := videoJobCount(t, "connectivity_error") - conn; got != 0 {
 			t.Errorf("a shutdown must not count as a connectivity error, got %v", got)
+		}
+	})
+
+	jobDelta := func(t *testing.T, run func()) map[string]float64 {
+		t.Helper()
+		results := []string{"ready", "unsupported", "render_error", "source_missing", "connectivity_error", "interrupted"}
+		before := map[string]float64{}
+		for _, r := range results {
+			before[r] = videoJobCount(t, r)
+		}
+		run()
+		d := map[string]float64{}
+		for _, r := range results {
+			if got := videoJobCount(t, r) - before[r]; got != 0 {
+				d[r] = got
+			}
+		}
+		return d
+	}
+	wantOnly := func(t *testing.T, got map[string]float64, result string) {
+		t.Helper()
+		if len(got) != 1 || got[result] != 1 {
+			t.Errorf("job results delta = %v, want only %s=1", got, result)
+		}
+	}
+
+	t.Run("download fails after shutdown is interrupted", func(t *testing.T) {
+		w := makeWorkerWithSem(dbStore, &streamErrStore{err: errors.New("context canceled")}, 3)
+		row := claimedVideoRow(t, dbStore, w, "dl_intr")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		wantOnly(t, jobDelta(t, func() { w.attempt(ctx, row) }), "interrupted")
+	})
+
+	t.Run("temp file failure is a connectivity error", func(t *testing.T) {
+		w := makeWorkerWithSem(dbStore, fastDownloadStore(), 3)
+		row := claimedVideoRow(t, dbStore, w, "tmp")
+		t.Setenv("TMPDIR", t.TempDir()+"/missing")
+		wantOnly(t, jobDelta(t, func() { w.attempt(context.Background(), row) }), "connectivity_error")
+	})
+
+	t.Run("copy cut by shutdown is interrupted", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w := makeWorkerWithSem(dbStore, &midCopyFailStore{onFail: cancel}, 3)
+		row := claimedVideoRow(t, dbStore, w, "copy_intr")
+		wantOnly(t, jobDelta(t, func() { w.attempt(ctx, row) }), "interrupted")
+	})
+
+	t.Run("copy failure without shutdown is a connectivity error", func(t *testing.T) {
+		w := makeWorkerWithSem(dbStore, &midCopyFailStore{}, 3)
+		row := claimedVideoRow(t, dbStore, w, "copy_fail")
+		wantOnly(t, jobDelta(t, func() { w.attempt(context.Background(), row) }), "connectivity_error")
+	})
+
+	t.Run("shutdown during ffmpeg is not an ffmpeg error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stubFFmpeg(t, func(c context.Context) (string, error) { cancel(); <-c.Done(); return "", c.Err() }, jpeg)
+		w := makeWorkerWithSem(dbStore, fastDownloadStore(), 3)
+		row := claimedVideoRow(t, dbStore, w, "ff_probe_intr")
+		pe, ps := ffmpegCount(t, "probe", "error"), ffmpegCount(t, "probe", "success")
+		w.attempt(ctx, row)
+		if ffmpegCount(t, "probe", "error") != pe || ffmpegCount(t, "probe", "success") != ps {
+			t.Error("a probe killed by shutdown was recorded")
+		}
+
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		stubFFmpeg(t, h264, func(c context.Context) ([]byte, error) { cancel2(); <-c.Done(); return nil, c.Err() })
+		row2 := claimedVideoRow(t, dbStore, w, "ff_extract_intr")
+		ee, es := ffmpegCount(t, "extract", "error"), ffmpegCount(t, "extract", "success")
+		w.attempt(ctx2, row2)
+		if ffmpegCount(t, "extract", "error") != ee || ffmpegCount(t, "extract", "success") != es {
+			t.Error("an extraction killed by shutdown was recorded")
+		}
+	})
+
+	t.Run("extract ceiling still counts as an ffmpeg error", func(t *testing.T) {
+		swap(t, &extractCeiling, 50*time.Millisecond)
+		stubFFmpeg(t, h264, func(c context.Context) ([]byte, error) { <-c.Done(); return nil, c.Err() })
+		w := makeWorkerWithSem(dbStore, fastDownloadStore(), 3)
+		row := claimedVideoRow(t, dbStore, w, "ceiling")
+		before := ffmpegCount(t, "extract", "error")
+		w.attempt(context.Background(), row)
+		if got := ffmpegCount(t, "extract", "error") - before; got != 1 {
+			t.Errorf("extract error delta = %v, want 1", got)
+		}
+	})
+
+	t.Run("stalled storage header wait is a dependency error and a connectivity error, a shutdown is neither", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+		defer close(release)
+		swap(t, &readIdleTimeout, 100*time.Millisecond)
+		client := storage.NewDirectClient(srv.URL, "download", "upload", "delete", time.Second)
+		w := makeWorkerWithSem(dbStore, client, 3)
+		dep := func() float64 {
+			return metricstest.Gather(t).Value("carbonio_preview_dependency_requests_seconds",
+				map[string]string{"dependency": "storage", "operation": "download", "outcome": "error"})
+		}
+
+		row := claimedVideoRow(t, dbStore, w, "stall")
+		dep0 := dep()
+		wantOnly(t, jobDelta(t, func() { w.attempt(context.Background(), row) }), "connectivity_error")
+		if got := dep() - dep0; got != 1 {
+			t.Errorf("stalled download: dependency error delta = %v, want 1", got)
+		}
+
+		swap(t, &readIdleTimeout, time.Minute)
+		row2 := claimedVideoRow(t, dbStore, w, "stall_intr")
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		dep1 := dep()
+		wantOnly(t, jobDelta(t, func() { w.attempt(ctx, row2) }), "interrupted")
+		if got := dep() - dep1; got != 0 {
+			t.Errorf("shutdown during the download recorded a dependency error: delta %v", got)
 		}
 	})
 

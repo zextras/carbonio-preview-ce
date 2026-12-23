@@ -79,7 +79,7 @@ Same name and meaning as in the Quarkus services, counted once per failure at a 
 - `kind`: `image`, `pdf`, `document`, `video` (the vips resize of a stored video frame).
 - `operation`: `preview`, `thumbnail`. GET (stored files, called by Files and WSC) and POST (uploaded bytes, called by
   the mailbox for attachments) are not separated here: the HTTP timer separates them by route.
-- `outcome`: `success`, `error` (the renderer rejected the input or was unavailable).
+- `outcome`: `success`, `error` (the renderer rejected the input or was unavailable). A render abandoned because the caller left is not recorded.
 - One request runs at most one CPU step; a request served from the cache, or that left while waiting, runs none.
 
 ## Cache
@@ -115,7 +115,7 @@ a caller waits until a slot frees up or it leaves.
 | Metric | Labels | Meaning |
 | ------ | ------ | ------- |
 | `carbonio_preview_video_jobs_total` | `result` | Generation attempts of this instance by the outcome the attempt reached (a failed database update afterwards is only logged) |
-| `carbonio_preview_video_ffmpeg_seconds_*` | `step`, `outcome` | One ffmpeg run on the downloaded source, under a video slot. `step`: `probe` (codec detection; skipped when the codec is already known), `extract` (first frame to JPEG; only for a supported codec). `outcome`: `success`, `error` (including the 120 s extraction ceiling) |
+| `carbonio_preview_video_ffmpeg_seconds_*` | `step`, `outcome` | One ffmpeg run on the downloaded source, under a video slot. `step`: `probe` (codec detection; skipped when the codec is already known), `extract` (first frame to JPEG; only for a supported codec). `outcome`: `success`, `error` (including the 120 s extraction ceiling). An ffmpeg run killed because the service is stopping is not recorded |
 
 | `result` | Meaning |
 | -------- | ------- |
@@ -132,7 +132,7 @@ A panic during an attempt is not a `result`: it is counted by `carbonio_unexpect
 
 | Metric | Labels | Meaning |
 | ------ | ------ | ------- |
-| `carbonio_preview_dependency_requests_seconds_*` | `dependency`, `operation`, `outcome` | Timer of the calls preview makes to another service, mirroring `carbonio_files_dependency_requests_seconds`. Timed until the response head arrived: reading the body is not included. `outcome`: `success`, `error` |
+| `carbonio_preview_dependency_requests_seconds_*` | `dependency`, `operation`, `outcome` | Timer of the calls preview makes to another service, mirroring `carbonio_files_dependency_requests_seconds`. Timed until the response head arrived: reading the body is not included. `outcome`: `success`, `error`. A call abandoned because the caller left or the service is stopping is not recorded; an inactivity timeout is an `error` |
 
 | `dependency` | `operation` | Call | `error` when |
 | ------------ | ----------- | ---- | ------------ |

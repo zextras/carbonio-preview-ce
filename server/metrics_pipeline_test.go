@@ -419,3 +419,26 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestRenderTimer_PDFRenderAbandonedByTheCallerIsNotRecorded(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			t.Cleanup(stubPDFSlice(nil, cause))
+			t.Cleanup(stubPDFRasterize(nil, cause))
+			h := newInstrumentedServer(t, &mockStore{blob: []byte(fakePDFBytes)})
+			count := func(op string) float64 {
+				return renderCount(t, "pdf", op, "error") + renderCount(t, "pdf", op, "success")
+			}
+			p0, t0 := count("preview"), count("thumbnail")
+			if rec := serveRequest(h, http.MethodGet, "/preview/pdf/"+validUUID+"/"+strconv.Itoa(300+len(cause.Error()))+"/?service_type=files"); rec.Code != 503 {
+				t.Fatalf("preview status = %d, want 503", rec.Code)
+			}
+			if rec := serveRequest(h, http.MethodGet, "/preview/pdf/"+validUUID+"/"+strconv.Itoa(400+len(cause.Error()))+"/100x100/thumbnail/?service_type=files"); rec.Code != 503 {
+				t.Fatalf("thumbnail status = %d, want 503", rec.Code)
+			}
+			if count("preview") != p0 || count("thumbnail") != t0 {
+				t.Errorf("an abandoned render was recorded")
+			}
+		})
+	}
+}

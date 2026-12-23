@@ -151,7 +151,9 @@ func collaboraConvertOnce(
 
 	start := time.Now()
 	resp, err := storage.DoWithInactivity(collaboraHTTP.Load(), req, idle)
-	metrics.ObserveDependency("docs_editor", convertOperation(req.URL.Path), start, err == nil && resp.StatusCode < 400)
+	if err == nil || !storage.Abandoned(ctx) {
+		metrics.ObserveDependency("docs_editor", convertOperation(req.URL.Path), start, err == nil && resp.StatusCode < 400)
+	}
 	if err != nil {
 		if isDialErr(err) {
 			return nil, &retryableError{fmt.Errorf("HTTP request to collabora: %w", err)}

@@ -30,6 +30,14 @@ func NewTransport() *http.Transport {
 }
 
 // DoWithInactivity sends req and cancels it when no request or response bytes move for idle; close the returned body.
+func Abandoned(ctx context.Context) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	cause := context.Cause(ctx)
+	return errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded)
+}
+
 func DoWithInactivity(client *http.Client, req *http.Request, idle time.Duration) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(req.Context())
 	timer := time.AfterFunc(idle, func() { cancel(errInactive) })

@@ -225,7 +225,7 @@ func TestUsageBackoffResetsAfterAllSucceeded(t *testing.T) {
 		},
 	}
 	fc := runUsageFor(t, time.Hour, src, t0, 4)
-	want := []time.Duration{30 * time.Second, time.Minute, time.Hour, time.Hour}
+	want := []time.Duration{30 * time.Second, time.Minute, time.Hour - 90*time.Second, time.Hour}
 	if !reflect.DeepEqual(fc.waits, want) {
 		t.Errorf("waits = %v, want %v", fc.waits, want)
 	}
@@ -274,5 +274,32 @@ func TestUsageContextEndDuringQueryIsNotAnError(t *testing.T) {
 	StartUsage(ctx, time.Hour, src).Wait()
 	if v := value(t, "carbonio_usage_refresh_errors_total", "metric=carbonio.usage.preview.videos"); v != 0 {
 		t.Errorf("shutdown counted as a refresh error: %v", v)
+	}
+}
+
+func TestUsageFullRefreshStaysOnTheIntervalAfterPartialRecovery(t *testing.T) {
+	fc := &fakeClock{t: t0, stop: 6}
+	var statusAt []time.Time
+	src := &fakeUsageSource{
+		status: func(int) (map[string]int64, error) {
+			statusAt = append(statusAt, fc.t)
+			return map[string]int64{"READY": 1}, nil
+		},
+		viewed: func(n int) (int64, error) {
+			if n <= 3 {
+				return 0, errors.New("db down")
+			}
+			return 1, nil
+		},
+	}
+	resetUsage()
+	t.Cleanup(resetUsage)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startUsage(ctx, time.Hour, src, fc.clock(cancel)).Wait()
+
+	want := []time.Time{t0, t0.Add(time.Hour), t0.Add(2 * time.Hour)}
+	if !reflect.DeepEqual(statusAt, want) {
+		t.Errorf("status refreshed at %v, want %v (every interval from the last full refresh)", statusAt, want)
 	}
 }

@@ -494,3 +494,35 @@ func TestDocsEditorMetrics_ClientErrorIsError(t *testing.T) {
 		t.Errorf("error count = %v, want %v", got, before+1)
 	}
 }
+
+func TestDocsEditorMetrics_AbandonedConversionIsNotRecordedButAStallIs(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	total := func() float64 {
+		return docsEditorCount(t, "convert_pdf", "error") + docsEditorCount(t, "convert_pdf", "success")
+	}
+	before := total()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if _, err := CollaboraConvert(ctx, []byte("x"), "", srv.URL+"/pdf", 5*time.Second); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := total(); got != before {
+		t.Errorf("an abandoned conversion was recorded: %v -> %v", before, got)
+	}
+
+	if _, err := CollaboraConvert(context.Background(), []byte("x"), "", srv.URL+"/pdf", 100*time.Millisecond); err == nil {
+		t.Fatal("want an inactivity error")
+	}
+	if got := total(); got != before+1 {
+		t.Errorf("an inactivity stall must count as one error: %v -> %v", before, got)
+	}
+}

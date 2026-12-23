@@ -93,7 +93,9 @@ func (r runner) pdfSlice(data []byte, firstPage, lastPage int) ([]byte, error) {
 	defer r.l.render.release()
 	start := time.Now()
 	out, err := pdfSliceFunc(r.wait, data, firstPage, lastPage)
-	observeRender(r.op, start, err == nil)
+	if !renderAbandoned(err) {
+		observeRender(r.op, start, err == nil)
+	}
 	if err != nil {
 		log.Printf("%s: PDFSlice: %v", r.op, err)
 		return nil, pdfRenderError(err)
@@ -108,7 +110,9 @@ func (r runner) pdfRasterize(data []byte, width, height int, outputFormat, quali
 	defer r.l.render.release()
 	start := time.Now()
 	out, err := pdfRasterizeFunc(r.wait, data, 0, width, height, outputFormat, quality, shape)
-	observeRender(r.op, start, err == nil)
+	if !renderAbandoned(err) {
+		observeRender(r.op, start, err == nil)
+	}
 	if err != nil {
 		log.Printf("%s: PDFRasterize: %v", r.op, err)
 		return nil, pdfRenderError(err)

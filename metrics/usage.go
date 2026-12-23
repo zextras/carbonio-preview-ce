@@ -105,11 +105,12 @@ func runUsage(ctx context.Context, interval time.Duration, gauges []*usageGauge,
 	lastFull := clock.now()
 	retry := min(usageFirstRetry, interval)
 	for {
-		delay := interval
+		var delay time.Duration
 		if !allSucceeded(gauges) {
 			delay = retry
 			retry = min(retry*2, interval)
 		} else {
+			delay = max(0, lastFull.Add(interval).Sub(clock.now()))
 			retry = min(usageFirstRetry, interval)
 		}
 		if !clock.wait(ctx, delay) {

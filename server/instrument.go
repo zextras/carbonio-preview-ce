@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -38,6 +39,10 @@ func countCacheRequest(op, result string) {
 	if m, ok := previewOps[op]; ok {
 		metrics.CacheRequest(m.kind, m.operation, result)
 	}
+}
+
+func renderAbandoned(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func observeRender(op string, start time.Time, ok bool) {

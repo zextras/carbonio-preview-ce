@@ -81,6 +81,9 @@ var heartbeatInterval = 60 * time.Second
 // This is a package variable so tests can override it without config/KV knobs.
 var extractCeiling = 120 * time.Second
 
+// errDownloadStalled is the cancel cause of a stalled download, so the storage timer counts it as an error and not as an abandoned call.
+var errDownloadStalled = errors.New("source download stalled")
+
 // idleReadCloser wraps a ReadCloser and resets a timer on every successful
 // read.  The timer is armed by the caller before the response wait and fires
 // dlCancel when no bytes arrive for readIdleTimeout.
@@ -507,8 +510,9 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	// legitimately-slow-but-progressing download, or a job waiting for an ffmpeg
 	// slot, as stale.  Frequency is network-speed-independent: it fires on
 	// wall-clock time, not on bytes transferred.
-	dlCtx, dlCancel := context.WithCancel(ctx)
-	idleTimer := time.AfterFunc(readIdleTimeout, dlCancel)
+	dlCtx, dlCancelCause := context.WithCancelCause(ctx)
+	dlCancel := func() { dlCancelCause(nil) }
+	idleTimer := time.AfterFunc(readIdleTimeout, func() { dlCancelCause(errDownloadStalled) })
 	rc, err := w.deps.Store.RetrieveDataStreaming(dlCtx, row.FileID, row.Version, row.ServiceType, row.OwnerID)
 	if err != nil {
 		idleTimer.Stop()
@@ -717,7 +721,9 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 	} else {
 		start := time.Now()
 		codec, err := videoDetectCodecFromFileFunc(extractCtx, tmpName)
-		metrics.ObserveFFmpeg(metrics.StepProbe, start, err == nil)
+		if ctx.Err() == nil {
+			metrics.ObserveFFmpeg(metrics.StepProbe, start, err == nil)
+		}
 		if err != nil {
 			res.probeErr = err
 			return res
@@ -729,7 +735,9 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 	}
 	start := time.Now()
 	res.jpg, res.extractErr = videoFirstFrameFromFileFunc(extractCtx, tmpName)
-	metrics.ObserveFFmpeg(metrics.StepExtract, start, res.extractErr == nil)
+	if ctx.Err() == nil {
+		metrics.ObserveFFmpeg(metrics.StepExtract, start, res.extractErr == nil)
+	}
 	return res
 }
 
