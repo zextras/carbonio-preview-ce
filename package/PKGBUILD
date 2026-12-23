@@ -154,6 +154,7 @@ EOF
   export CGO_ENABLED=1
   export PKG_CONFIG_PATH="${pkgconfig_dir}"
   export CGO_LDFLAGS="-Wl,-rpath,/usr/lib/carbonio-preview"
+  export CGO_LDFLAGS_ALLOW='-l:libvips-cpp\.so\.8\.18\.3'
 
   go version
 
