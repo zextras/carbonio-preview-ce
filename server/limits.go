@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/zextras/carbonio-preview-ce/v4/cache"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 )
 
 type slots chan struct{}
@@ -74,6 +75,13 @@ func (l *limits) acquire(ctx context.Context, s slots, evenIfDone bool) error {
 	if s == nil {
 		return nil
 	}
+	start := time.Now()
+	err := l.take(ctx, s, evenIfDone)
+	metrics.ObserveSlotWait(metrics.PoolRender, start, err == nil)
+	return err
+}
+
+func (l *limits) take(ctx context.Context, s slots, evenIfDone bool) error {
 	if !evenIfDone && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -98,6 +106,7 @@ func (l *limits) acquire(ctx context.Context, s slots, evenIfDone bool) error {
 
 func (l *limits) serve(ctx context.Context, c *cache.Cache, op, key string, work flightWork) (cache.Entry, error) {
 	if e, ok := c.Get(key); ok {
+		countCacheRequest(op, metrics.CacheHit)
 		return e, nil
 	}
 	if ctx.Err() != nil {
@@ -125,13 +134,17 @@ func (l *limits) join(ctx context.Context, c *cache.Cache, op, key string, work 
 	f, ok := l.inflight[key]
 	if !ok {
 		if e, hit := c.Get(key); hit {
+			countCacheRequest(op, metrics.CacheHit)
 			return nil, e, true
 		}
+		countCacheRequest(op, metrics.CacheMiss)
 		workCtx := context.WithoutCancel(ctx)
 		waitCtx, stopWait := context.WithCancel(workCtx)
 		f = &flight{done: make(chan struct{}), stopWait: stopWait}
 		l.inflight[key] = f
 		go l.run(key, f, c, runner{l: l, wait: waitCtx, work: workCtx, flight: true, op: op}, work)
+	} else {
+		countCacheRequest(op, metrics.CacheShared)
 	}
 	f.waiters++
 	return f, cache.Entry{}, false
@@ -154,6 +167,7 @@ func (l *limits) run(key string, f *flight, c *cache.Cache, step runner, fn flig
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("render work panicked", "panic", p, "stack", string(debug.Stack()))
+			metrics.RecordUnexpected("rest", metrics.CallForOperation(step.op), p)
 			f.err = huma.NewError(http.StatusInternalServerError, "internal error")
 		}
 		l.mu.Lock()

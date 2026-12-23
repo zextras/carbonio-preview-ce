@@ -21,6 +21,7 @@ import (
 	"github.com/zextras/carbonio-preview-ce/v4/config"
 	"github.com/zextras/carbonio-preview-ce/v4/db"
 	"github.com/zextras/carbonio-preview-ce/v4/logging"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 	"github.com/zextras/carbonio-preview-ce/v4/render"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
 )
@@ -70,6 +71,7 @@ type Server struct {
 	videoCancel context.CancelFunc
 	videoInit   sync.WaitGroup
 	videoStore  *db.Store
+	usage       *metrics.UsageEngine
 }
 
 // Option is a functional option for Server configuration.
@@ -209,7 +211,13 @@ func (s *Server) stopVideo() {
 	s.videoMu.Lock()
 	store := s.videoStore
 	s.videoStore = nil
+	usage := s.usage
+	s.usage = nil
 	s.videoMu.Unlock()
+	if usage != nil {
+		usage.Wait()
+	}
+	metrics.SetDBPoolSource(nil)
 	if store != nil {
 		store.Close()
 	}
@@ -233,7 +241,7 @@ func (s *Server) httpServer(addr string) *http.Server {
 // the preview server (or testing it over httptest.Server) must ensure render is
 // initialised before serving requests.
 func (s *Server) Handler() http.Handler {
-	return loggingMiddleware(withBodyIdleDeadline(s.buildMux(), bodyIdleTimeout(s.cfg)))
+	return loggingMiddleware(withBodyIdleDeadline(instrument(s.buildMux()), bodyIdleTimeout(s.cfg)))
 }
 
 // buildMux assembles the public HTTP mux with all route groups.
@@ -258,13 +266,23 @@ func (s *Server) buildMux() *http.ServeMux {
 	// (gate-aware) and retained on the Server so it can be started once the DB is
 	// ready (EnableVideoDB / StartVideoWorker).
 	api := newHumaAPI(mux)
+	lim := newLimits(s.cfg.RenderConcurrency)
 	worker := RegisterOperations(api, Deps{
 		Cfg:      s.cfg,
 		Store:    s.store,
 		Cache:    s.cache,
-		Limits:   newLimits(s.cfg.RenderConcurrency),
+		Limits:   lim,
 		VideoSem: videoSem,
 		DBGate:   s.dbGate,
+	})
+	registerOperationCalls(api)
+	mux.Handle("GET /internal/metrics", metrics.Handler())
+	metrics.SetCacheSource(s.cache.Stats)
+	metrics.SetSlotSource(metrics.PoolRender, func() (int, int, int) {
+		return len(lim.render), cap(lim.render), int(lim.parked.Load())
+	})
+	metrics.SetSlotSource(metrics.PoolVideo, func() (int, int, int) {
+		return len(videoSem), cap(videoSem), int(worker.slotWaiters.Load())
 	})
 
 	// Assign s.worker and check/honour a deferred start request atomically

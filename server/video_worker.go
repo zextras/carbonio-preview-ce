@@ -41,6 +41,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zextras/carbonio-preview-ce/v4/db"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
 	"github.com/zextras/carbonio-preview-ce/v4/video"
 )
@@ -292,6 +293,7 @@ func (w *VideoWorker) tick(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("VideoWorker: tick panicked", "panic", r, "stack", string(debug.Stack()))
+			metrics.RecordUnexpected("job", "video_sweep", r)
 		}
 	}()
 
@@ -476,6 +478,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 			slog.Error("VideoWorker: attempt panicked",
 				"file_id", row.FileID, "version", row.Version, "panic", r,
 				"stack", string(debug.Stack()))
+			metrics.RecordUnexpected("job", "video_job", r)
 			if w.db() != nil {
 				w.releaseRow(ctx, row)
 			}
@@ -511,10 +514,12 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 		idleTimer.Stop()
 		dlCancel()
 		if ctx.Err() != nil {
+			metrics.VideoJob(metrics.VideoInterrupted)
 			w.releaseRow(ctx, row)
 			return
 		}
 		if isStorageNotFound(err) {
+			metrics.VideoJob(metrics.VideoSourceMissing)
 			slog.Warn("VideoWorker: source blob not found, marking FAILED",
 				"file_id", row.FileID, "version", row.Version)
 			notFoundCtx, cancelNotFound := dbCtx(ctx)
@@ -524,6 +529,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 			}
 			return
 		}
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, err)
 		return
 	}
@@ -533,6 +539,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 		rc.Close()
 		idleTimer.Stop()
 		dlCancel()
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, err)
 		return
 	}
@@ -588,11 +595,13 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	tmp.Close()
 	if copyErr != nil {
 		if ctx.Err() != nil {
+			metrics.VideoJob(metrics.VideoInterrupted)
 			w.releaseRow(ctx, row)
 			return
 		}
 		slog.Warn("VideoWorker: download failed (possibly stalled idle watchdog)",
 			"file_id", row.FileID, "version", row.Version, "err", copyErr)
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, copyErr)
 		return
 	}
@@ -609,6 +618,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	// extractCeiling is intentionally NOT applied to the download phase above
 	// nor to the wait for the ffmpeg slot.
 	if serr := w.acquireSem(ctx); serr != nil {
+		metrics.VideoJob(metrics.VideoInterrupted)
 		stopHB()
 		slog.Debug("VideoWorker: context ended while waiting for an ffmpeg slot, releasing without attempt increment",
 			"file_id", row.FileID, "version", row.Version)
@@ -618,6 +628,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	stopHB()
 	res := w.runFFmpeg(ctx, row, tmpName)
 	if ctx.Err() != nil {
+		metrics.VideoJob(metrics.VideoInterrupted)
 		w.releaseRow(ctx, row)
 		return
 	}
@@ -625,6 +636,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	defer stateCancel()
 
 	if res.probeErr != nil {
+		metrics.VideoJob(metrics.VideoRenderError)
 		slog.Warn("VideoWorker: codec probe failed, releasing with attempt increment",
 			"file_id", row.FileID, "version", row.Version, "err", res.probeErr)
 		w.releaseOrFail(ctx, row, fmt.Errorf("codec probe failed: %w", res.probeErr))
@@ -645,10 +657,12 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 		if merr := w.db().MarkUnsupported(stateCtx, row.FileID, row.Version, w.instanceID); merr != nil {
 			slog.Warn("VideoWorker: MarkUnsupported failed", "err", merr)
 		}
+		metrics.VideoJob(metrics.VideoUnsupported)
 		return
 	}
 
 	if res.extractErr != nil {
+		metrics.VideoJob(metrics.VideoRenderError)
 		if errors.Is(res.extractErr, video.ErrExtractFailed) || errors.Is(res.extractErr, video.ErrExtractTimeout) {
 			slog.Warn("VideoWorker: frame extraction failed for supported codec, releasing with attempt increment",
 				"file_id", row.FileID, "version", row.Version, "codec", codec, "err", res.extractErr)
@@ -661,16 +675,20 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	// --- Step 5: Store the frame (connectivity failure drops the row) ---
 	if _, err = storeFrame(ctx, w.deps.Store, jpgBytes, row.Version, row.ServiceType, row.OwnerID, previewID); err != nil {
 		if ctx.Err() != nil {
+			metrics.VideoJob(metrics.VideoInterrupted)
 			w.releaseRow(ctx, row)
 			return
 		}
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, err)
 		return
 	}
 
 	readyCtx, readyCancel := dbCtx(ctx)
 	defer readyCancel()
-	if merr := w.db().MarkReady(readyCtx, row.FileID, row.Version, w.instanceID, previewID); merr != nil {
+	merr := w.db().MarkReady(readyCtx, row.FileID, row.Version, w.instanceID, previewID)
+	metrics.VideoJob(metrics.VideoReady)
+	if merr != nil {
 		slog.Warn("VideoWorker: MarkReady failed", "file_id", row.FileID, "version", row.Version, "err", merr)
 	} else {
 		slog.Info("VideoWorker: frame generated", "file_id", row.FileID, "version", row.Version, "preview_id", previewID, "codec", codec)
@@ -697,7 +715,9 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 		slog.Debug("VideoWorker: using stored codec (skip re-probe)",
 			"file_id", row.FileID, "version", row.Version, "codec", res.codec)
 	} else {
+		start := time.Now()
 		codec, err := videoDetectCodecFromFileFunc(extractCtx, tmpName)
+		metrics.ObserveFFmpeg(metrics.StepProbe, start, err == nil)
 		if err != nil {
 			res.probeErr = err
 			return res
@@ -707,7 +727,9 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 	if !isSupportedVideoCodec(res.codec) {
 		return res
 	}
+	start := time.Now()
 	res.jpg, res.extractErr = videoFirstFrameFromFileFunc(extractCtx, tmpName)
+	metrics.ObserveFFmpeg(metrics.StepExtract, start, res.extractErr == nil)
 	return res
 }
 
@@ -755,14 +777,18 @@ func (w *VideoWorker) acquireSem(ctx context.Context) error {
 	}
 	w.slotWaiters.Add(1)
 	defer w.slotWaiters.Add(-1)
+	start := time.Now()
 	select {
 	case w.deps.VideoSem <- struct{}{}:
 		if err := ctx.Err(); err != nil {
 			<-w.deps.VideoSem
+			metrics.ObserveSlotWait(metrics.PoolVideo, start, false)
 			return err
 		}
+		metrics.ObserveSlotWait(metrics.PoolVideo, start, true)
 		return nil
 	case <-ctx.Done():
+		metrics.ObserveSlotWait(metrics.PoolVideo, start, false)
 		return ctx.Err()
 	}
 }

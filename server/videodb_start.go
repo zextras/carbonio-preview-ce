@@ -25,6 +25,7 @@ import (
 
 	"github.com/zextras/carbonio-preview-ce/v4/config"
 	"github.com/zextras/carbonio-preview-ce/v4/db"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 )
 
 const (
@@ -91,7 +92,11 @@ func (s *Server) initVideoDBWithRetry(ctx context.Context, cfg *config.Config) {
 			slog.Info("video-preview DB ready; enabling video previews", "attempts", attempt)
 			s.videoMu.Lock()
 			s.videoStore = store
+			if cfg.MetricsUsageRefreshInterval > 0 {
+				s.usage = metrics.StartUsage(ctx, cfg.MetricsUsageRefreshInterval, store)
+			}
 			s.videoMu.Unlock()
+			metrics.SetDBPoolSource(store.PoolStat)
 			s.EnableVideoDB(ctx, store)
 			return
 		}

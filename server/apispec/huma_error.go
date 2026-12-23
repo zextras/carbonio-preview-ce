@@ -6,14 +6,36 @@ package apispec
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 )
+
+const humaUnexpectedErrorMessage = "unexpected error occurred"
 
 func init() { //nolint:gochecknoinits
 	huma.NewError = newFastAPIError
+	huma.NewErrorWithContext = newErrorWithContext
+}
+
+func newErrorWithContext(ctx huma.Context, status int, msg string, errs ...error) huma.StatusError {
+	if status == http.StatusInternalServerError && msg == humaUnexpectedErrorMessage {
+		call := "UNKNOWN"
+		if op := ctx.Operation(); op != nil {
+			call = metrics.Method(op.Method) + " " + op.Path
+		}
+		var cause any = msg
+		if len(errs) > 0 {
+			cause = errs[0]
+		}
+		slog.Error("handler returned an unexpected error", "call", call, "err", cause)
+		metrics.RecordUnexpected("rest", call, cause)
+	}
+	return newFastAPIError(status, msg, errs...)
 }
 
 // fastAPIError implements huma.StatusError with FastAPI-compatible JSON bodies:
