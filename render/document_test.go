@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zextras/carbonio-preview-ce/v4/metrics/metricstest"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
 )
 
@@ -411,5 +412,85 @@ func TestCollaboraConvert_LangIsEscaped(t *testing.T) {
 	}
 	if len(langs) != 1 || langs[0] != "en&x=1" || extra != "" {
 		t.Fatalf("lang=%v x=%q", langs, extra)
+	}
+}
+
+func docsEditorCount(t *testing.T, operation, outcome string) float64 {
+	t.Helper()
+	return metricstest.Gather(t).Value("carbonio_preview_dependency_requests_seconds",
+		map[string]string{"dependency": "docs_editor", "operation": operation, "outcome": outcome})
+}
+
+func TestDocsEditorMetrics_PreregisteredAtStartup(t *testing.T) {
+	s := metricstest.Gather(t)
+	for _, op := range []string{"convert_pdf", "convert_image"} {
+		for _, out := range []string{"success", "error"} {
+			if !s.Has("carbonio_preview_dependency_requests_seconds", map[string]string{"dependency": "docs_editor", "operation": op, "outcome": out}) {
+				t.Errorf("docs_editor/%s/%s not preregistered", op, out)
+			}
+		}
+	}
+}
+
+func TestDocsEditorMetrics_OperationFollowsOutputExtension(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("out"))
+	}))
+	defer srv.Close()
+	for _, tc := range []struct{ ext, operation, other string }{
+		{"pdf", "convert_pdf", "convert_image"},
+		{"png", "convert_image", "convert_pdf"},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			before := docsEditorCount(t, tc.operation, "success")
+			otherBefore := docsEditorCount(t, tc.other, "success")
+			if _, err := CollaboraConvert(context.Background(), []byte("x"), "en-US", srv.URL+"/cool/convert-to/"+tc.ext, time.Second); err != nil {
+				t.Fatalf("CollaboraConvert: %v", err)
+			}
+			if got := docsEditorCount(t, tc.operation, "success"); got != before+1 {
+				t.Errorf("%s success = %v, want %v", tc.operation, got, before+1)
+			}
+			if got := docsEditorCount(t, tc.other, "success"); got != otherBefore {
+				t.Errorf("%s success moved to %v, want %v", tc.other, got, otherBefore)
+			}
+		})
+	}
+}
+
+func TestDocsEditorMetrics_EveryRetryAttemptIsCounted(t *testing.T) {
+	setFastBackoff(t)
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&hits, 1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("%PDF"))
+	}))
+	defer srv.Close()
+	errBefore := docsEditorCount(t, "convert_pdf", "error")
+	okBefore := docsEditorCount(t, "convert_pdf", "success")
+	if _, err := CollaboraConvert(context.Background(), []byte("x"), "", srv.URL+"/pdf", time.Second); err != nil {
+		t.Fatalf("CollaboraConvert: %v", err)
+	}
+	if got := docsEditorCount(t, "convert_pdf", "error"); got != errBefore+1 {
+		t.Errorf("error count = %v, want %v (the 503)", got, errBefore+1)
+	}
+	if got := docsEditorCount(t, "convert_pdf", "success"); got != okBefore+1 {
+		t.Errorf("success count = %v, want %v", got, okBefore+1)
+	}
+}
+
+func TestDocsEditorMetrics_ClientErrorIsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	before := docsEditorCount(t, "convert_image", "error")
+	if _, err := CollaboraConvert(context.Background(), []byte("x"), "", srv.URL+"/png", time.Second); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := docsEditorCount(t, "convert_image", "error"); got != before+1 {
+		t.Errorf("error count = %v, want %v", got, before+1)
 	}
 }

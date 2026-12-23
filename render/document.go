@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
 )
 
@@ -25,6 +27,7 @@ var collaboraHTTP atomic.Pointer[http.Client]
 
 func init() {
 	collaboraHTTP.Store(&http.Client{Transport: storage.NewTransport()})
+	metrics.PreregisterDependency("docs_editor", "convert_pdf", "convert_image")
 }
 
 // collaboraInitialBackoff is the delay before the first retry in
@@ -146,7 +149,9 @@ func collaboraConvertOnce(
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(payload.body()), nil }
 	req.Header.Set("Content-Type", payload.contentType)
 
+	start := time.Now()
 	resp, err := storage.DoWithInactivity(collaboraHTTP.Load(), req, idle)
+	metrics.ObserveDependency("docs_editor", convertOperation(req.URL.Path), start, err == nil && resp.StatusCode < 400)
 	if err != nil {
 		if isDialErr(err) {
 			return nil, &retryableError{fmt.Errorf("HTTP request to collabora: %w", err)}
@@ -171,6 +176,13 @@ func collaboraConvertOnce(
 	}
 
 	return out, nil
+}
+
+func convertOperation(path string) string {
+	if path[strings.LastIndex(path, "/")+1:] == "pdf" {
+		return "convert_pdf"
+	}
+	return "convert_image"
 }
 
 func isDialErr(err error) bool {

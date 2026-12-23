@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zextras/carbonio-preview-ce/v4/metrics/metricstest"
 )
 
 // newTestClient creates a DirectClient pointing at the given test server URL.
@@ -641,5 +643,88 @@ func TestStoreData_StalledServerFailsOnInactivity(t *testing.T) {
 	}
 	if err := c.Delete(context.Background(), "n", 1, "files", ""); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "no data for") {
 		t.Fatalf("Delete err = %v", err)
+	}
+}
+
+func dependencyCount(t *testing.T, operation, outcome string) float64 {
+	t.Helper()
+	return metricstest.Gather(t).Value("carbonio_preview_dependency_requests_seconds",
+		map[string]string{"dependency": "storage", "operation": operation, "outcome": outcome})
+}
+
+func TestNewDirectClientPreregistersStorageDependency(t *testing.T) {
+	_ = NewDirectClient("http://127.0.0.1:1", "download", "upload", "delete", time.Second)
+	s := metricstest.Gather(t)
+	for _, op := range []string{"download", "upload", "delete"} {
+		for _, out := range []string{"success", "error"} {
+			if !s.Has("carbonio_preview_dependency_requests_seconds", map[string]string{"dependency": "storage", "operation": op, "outcome": out}) {
+				t.Errorf("storage/%s/%s not preregistered", op, out)
+			}
+		}
+	}
+}
+
+func TestDependencyMetrics_StorageOutcomes(t *testing.T) {
+	var status int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("body"))
+	}))
+	defer srv.Close()
+	c := newTestClient(srv.URL)
+	ctx := context.Background()
+
+	cases := []struct {
+		name      string
+		status    int
+		operation string
+		outcome   string
+		call      func() error
+	}{
+		{"download 200", 200, "download", "success", func() error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err }},
+		{"download 404", 404, "download", "error", func() error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err }},
+		{"download 500", 500, "download", "error", func() error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err }},
+		{"stream 200", 200, "download", "success", func() error {
+			rc, err := c.RetrieveDataStreaming(ctx, "n", 1, "files", "")
+			if err == nil {
+				rc.Close()
+			}
+			return err
+		}},
+		{"stream 404", 404, "download", "error", func() error { _, err := c.RetrieveDataStreaming(ctx, "n", 1, "files", ""); return err }},
+		{"upload 200", 200, "upload", "success", func() error { _, err := c.StoreData(ctx, "n", 1, "files", "", []byte("x")); return err }},
+		{"upload 500", 500, "upload", "error", func() error { _, err := c.StoreData(ctx, "n", 1, "files", "", []byte("x")); return err }},
+		{"delete 200", 200, "delete", "success", func() error { return c.Delete(ctx, "n", 1, "files", "") }},
+		{"delete 404 is success", 404, "delete", "success", func() error { return c.Delete(ctx, "n", 1, "files", "") }},
+		{"delete 500", 500, "delete", "error", func() error { return c.Delete(ctx, "n", 1, "files", "") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := dependencyCount(t, tc.operation, tc.outcome)
+			otherOutcome := map[string]string{"success": "error", "error": "success"}[tc.outcome]
+			otherBefore := dependencyCount(t, tc.operation, otherOutcome)
+			status = tc.status
+			_ = tc.call()
+			if got := dependencyCount(t, tc.operation, tc.outcome); got != before+1 {
+				t.Errorf("%s/%s count = %v, want %v", tc.operation, tc.outcome, got, before+1)
+			}
+			if got := dependencyCount(t, tc.operation, otherOutcome); got != otherBefore {
+				t.Errorf("%s/%s moved to %v, want %v", tc.operation, otherOutcome, got, otherBefore)
+			}
+		})
+	}
+}
+
+func TestDependencyMetrics_NoAnswerIsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+	c := newTestClient(url)
+	before := dependencyCount(t, "download", "error")
+	if _, err := c.RetrieveData(context.Background(), "n", 1, "files", ""); err == nil {
+		t.Fatal("want an error from a closed server")
+	}
+	if got := dependencyCount(t, "download", "error"); got != before+1 {
+		t.Errorf("count = %v, want %v", got, before+1)
 	}
 }

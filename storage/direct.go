@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 )
 
 // DirectClient is the CE implementation of Client.
@@ -63,6 +65,7 @@ func (c *DirectClient) HealthTarget() (string, string) {
 // RetrieveDataStreaming is not covered by idle: stall protection is the
 // caller's (the video worker's watchdog).
 func NewDirectClient(storageBaseURL, downloadAPI, uploadAPI, deleteAPI string, idle time.Duration) *DirectClient {
+	metrics.PreregisterDependency("storage", "download", "upload", "delete")
 	return &DirectClient{
 		downloadURL: storageBaseURL + "/" + downloadAPI,
 		uploadURL:   storageBaseURL + "/" + uploadAPI,
@@ -81,6 +84,14 @@ func (c *DirectClient) do(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	return resp, nil
+}
+
+func timedDo(operation string, req *http.Request, okNotFound bool, do func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	start := time.Now()
+	resp, err := do(req)
+	ok := err == nil && (resp.StatusCode >= 200 && resp.StatusCode < 400 || okNotFound && resp.StatusCode == http.StatusNotFound)
+	metrics.ObserveDependency("storage", operation, start, ok)
+	return resp, err
 }
 
 // RetrieveData fetches a file from storage.
@@ -108,7 +119,7 @@ func (c *DirectClient) RetrieveData(
 	}
 
 	start := time.Now()
-	resp, err := c.do(req)
+	resp, err := timedDo("download", req, false, c.do)
 	if err != nil {
 		// Any transport-level error (timeout, DNS, connection refused, etc.)
 		// maps to ErrUnavailable, mirroring the Python Nothing path.
@@ -184,7 +195,7 @@ func (c *DirectClient) RetrieveDataStreaming(
 	if err != nil {
 		return nil, fmt.Errorf("%w: creating request: %v", ErrUnavailable, err)
 	}
-	resp, err := c.client.Do(req)
+	resp, err := timedDo("download", req, false, c.client.Do)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
@@ -250,7 +261,7 @@ func (c *DirectClient) StoreData(
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 
 	start := time.Now()
-	resp, err := c.do(req)
+	resp, err := timedDo("upload", req, false, c.do)
 	durationMs := time.Since(start).Milliseconds()
 	if err != nil {
 		slog.Debug("storage: upload request failed",
@@ -308,7 +319,7 @@ func (c *DirectClient) Delete(
 	}
 
 	start := time.Now()
-	resp, err := c.do(req)
+	resp, err := timedDo("delete", req, true, c.do)
 	durationMs := time.Since(start).Milliseconds()
 	if err != nil {
 		slog.Debug("storage: delete request failed",
