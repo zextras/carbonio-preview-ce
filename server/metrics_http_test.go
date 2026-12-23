@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -219,23 +220,31 @@ func TestInstrument_WriteWithoutHeaderIsA200(t *testing.T) {
 	}
 }
 
-func TestInstrument_PanicAnswers500JSONCountsOnceAndLogsOnce(t *testing.T) {
+func servePanicking(t *testing.T, h http.Handler, req *http.Request) (*httptest.ResponseRecorder, any) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		h.ServeHTTP(rec, req)
+	}()
+	return rec, recovered
+}
+
+func TestInstrument_PanicIsCountedAndRethrown(t *testing.T) {
 	logs := captureLogs(t)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /boom/{id}/", func(w http.ResponseWriter, r *http.Request) { panic(errors.New("kaboom")) })
-	h := instrument(mux)
+	boom := errors.New("kaboom")
+	mux.HandleFunc("GET /boom/{id}/", func(w http.ResponseWriter, r *http.Request) { panic(boom) })
 
 	u0 := unexpectedCount(t, "rest", "GET /boom/{id}/", "errors.errorString")
 	t0 := httpCount(t, "GET", "/boom/{id}/", 500)
-	rec := serveRequest(h, http.MethodGet, "/boom/1/")
-	if rec.Code != 500 {
-		t.Fatalf("status = %d, want 500", rec.Code)
+	rec, recovered := servePanicking(t, instrument(mux), httptest.NewRequest(http.MethodGet, "/boom/1/", nil))
+	if recovered != boom {
+		t.Fatalf("recovered %v, want the handler's panic value re-panicked", recovered)
 	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("Content-Type = %q", ct)
-	}
-	if body := rec.Body.String(); body != `{"detail":"Internal Server Error"}` {
-		t.Errorf("body = %q", body)
+	if rec.Body.Len() != 0 {
+		t.Errorf("body = %q, the middleware must not answer for the panicking handler", rec.Body.String())
 	}
 	if got := unexpectedCount(t, "rest", "GET /boom/{id}/", "errors.errorString"); got != u0+1 {
 		t.Errorf("unexpected count = %v, want %v", got, u0+1)
@@ -243,22 +252,40 @@ func TestInstrument_PanicAnswers500JSONCountsOnceAndLogsOnce(t *testing.T) {
 	if got := httpCount(t, "GET", "/boom/{id}/", 500); got != t0+1 {
 		t.Errorf("http 500 count = %v, want %v", got, t0+1)
 	}
-	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 {
-		t.Errorf("ERROR log lines = %d, want 1:\n%s", n, logs.String())
-	}
-	out := logs.String()
-	for _, want := range []string{"method=GET", "route=/boom/{id}/", "goroutine", "kaboom"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("log lacks %q:\n%s", want, out)
-		}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("the middleware must leave the panic log to net/http:\n%s", logs.String())
 	}
 }
 
+func TestInstrument_PanicKeepsTheNetHTTPBehaviour(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /boom/", func(w http.ResponseWriter, r *http.Request) { panic("kaboom") })
+	errLog := &syncBuffer{}
+	srv := httptest.NewUnstartedServer(instrument(mux))
+	srv.Config.ErrorLog = log.New(errLog, "", 0)
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	u0 := unexpectedCount(t, "rest", "GET /boom/", "string")
+	resp, err := srv.Client().Get(srv.URL + "/boom/")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("got status %d, want the connection dropped by net/http", resp.StatusCode)
+	}
+	if got := unexpectedCount(t, "rest", "GET /boom/", "string"); got != u0+1 {
+		t.Errorf("unexpected count = %v, want %v", got, u0+1)
+	}
+	if out := errLog.String(); !strings.Contains(out, "panic serving") || !strings.Contains(out, "kaboom") {
+		t.Errorf("net/http did not log the panic:\n%s", out)
+	}
+}
 func TestInstrument_NonErrorPanicValueIsNamedByItsType(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /str/", func(w http.ResponseWriter, r *http.Request) { panic("text") })
 	u0 := unexpectedCount(t, "rest", "POST /str/", "string")
-	serveRequest(instrument(mux), http.MethodPost, "/str/")
+	if _, recovered := servePanicking(t, instrument(mux), httptest.NewRequest(http.MethodPost, "/str/", nil)); recovered != "text" {
+		t.Errorf("recovered %v, want the panic value re-panicked", recovered)
+	}
 	if got := unexpectedCount(t, "rest", "POST /str/", "string"); got != u0+1 {
 		t.Errorf("count = %v, want %v", got, u0+1)
 	}
@@ -273,7 +300,10 @@ func TestInstrument_PanicAfterHeaderWrittenKeepsTheStatus(t *testing.T) {
 	})
 	u0 := unexpectedCount(t, "rest", "GET /late/", "string")
 	a0 := httpCount(t, "GET", "/late/", 202)
-	rec := serveRequest(instrument(mux), http.MethodGet, "/late/")
+	rec, recovered := servePanicking(t, instrument(mux), httptest.NewRequest(http.MethodGet, "/late/", nil))
+	if recovered != "late" {
+		t.Errorf("recovered %v, want the late panic re-panicked", recovered)
+	}
 	if rec.Code != http.StatusAccepted || rec.Body.String() != "partial" {
 		t.Errorf("status=%d body=%q, the late panic must not rewrite the response", rec.Code, rec.Body.String())
 	}
@@ -284,7 +314,6 @@ func TestInstrument_PanicAfterHeaderWrittenKeepsTheStatus(t *testing.T) {
 		t.Errorf("http 202 count = %v, want %v", got, a0+1)
 	}
 }
-
 func TestInstrument_AbortHandlerIsRethrownAndNotCounted(t *testing.T) {
 	logs := captureLogs(t)
 	mux := http.NewServeMux()
@@ -307,7 +336,6 @@ func TestInstrument_AbortHandlerIsRethrownAndNotCounted(t *testing.T) {
 }
 
 func TestInstrument_RequestGoroutinePanicThroughTheRealHandler(t *testing.T) {
-	logs := captureLogs(t)
 	prev := imageThumbnailFunc
 	imageThumbnailFunc = func([]byte, int, int, string, string, string, string) ([]byte, error) {
 		panic(errors.New("vips exploded"))
@@ -317,22 +345,20 @@ func TestInstrument_RequestGoroutinePanicThroughTheRealHandler(t *testing.T) {
 
 	const call = "POST /preview/image/{area}/"
 	u0 := unexpectedCount(t, "rest", call, "errors.errorString")
+	t0 := httpCount(t, "POST", "/preview/image/{area}/", 500)
 	body, ct := buildMultipart(t, "file", "a.jpg", []byte("jpeg"))
 	req := httptest.NewRequest(http.MethodPost, "/preview/image/100x100/", body)
 	req.Header.Set("Content-Type", ct)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 500 || rec.Body.String() != `{"detail":"Internal Server Error"}` {
-		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	if _, recovered := servePanicking(t, h, req); recovered == nil {
+		t.Fatal("the panic did not reach net/http")
 	}
 	if got := unexpectedCount(t, "rest", call, "errors.errorString"); got != u0+1 {
 		t.Errorf("unexpected count = %v, want %v", got, u0+1)
 	}
-	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 {
-		t.Errorf("ERROR log lines = %d, want 1", n)
+	if got := httpCount(t, "POST", "/preview/image/{area}/", 500); got != t0+1 {
+		t.Errorf("http 500 count = %v, want %v", got, t0+1)
 	}
 }
-
 func TestUnexpected_FlightPanicWithSeveralWaitersIsCountedOnce(t *testing.T) {
 	logs := captureLogs(t)
 	entered := make(chan struct{})

@@ -6,9 +6,7 @@ package server
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"strings"
 	"time"
 
@@ -114,29 +112,28 @@ func instrument(next http.Handler) http.Handler {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w}
 		defer func() {
-			if p := recover(); p != nil {
-				if err, ok := p.(error); ok && errors.Is(err, http.ErrAbortHandler) {
-					panic(p)
-				}
-				route := routeTemplate(r, http.StatusInternalServerError)
-				call := "UNKNOWN"
-				if t := patternTemplate(r); t != "" {
-					call = metrics.Method(r.Method) + " " + t
-				}
-				slog.Error("handler panicked",
-					"method", r.Method, "route", route, "panic", p, "stack", string(debug.Stack()))
-				metrics.RecordUnexpected("rest", call, p)
-				if !rec.wrote {
-					rec.Header().Set("Content-Type", "application/json")
-					rec.WriteHeader(http.StatusInternalServerError)
-					_, _ = rec.Write([]byte(`{"detail":"Internal Server Error"}`))
-				}
-			}
+			p := recover()
 			status := rec.status
 			if !rec.wrote {
 				status = http.StatusOK
 			}
+			if p != nil {
+				if err, ok := p.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+					panic(p)
+				}
+				call := "UNKNOWN"
+				if t := patternTemplate(r); t != "" {
+					call = metrics.Method(r.Method) + " " + t
+				}
+				metrics.RecordUnexpected("rest", call, p)
+				if !rec.wrote {
+					status = http.StatusInternalServerError
+				}
+			}
 			metrics.ObserveHTTP(r.Method, routeTemplate(r, status), status, time.Since(start))
+			if p != nil {
+				panic(p)
+			}
 		}()
 		next.ServeHTTP(rec, r)
 	})

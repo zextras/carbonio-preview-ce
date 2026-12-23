@@ -52,8 +52,9 @@ Same name and meaning as in the Quarkus services, counted once per failure at a 
 - `api=rest`:
   - a handler returned an error that is not an HTTP status error, and huma answered its generic 500 ("unexpected
     error occurred");
-  - a handler panicked on the request goroutine: the recovery middleware answers 500 (`{"detail":"Internal Server
-    Error"}`) if nothing was written yet and logs the stack once at ERROR;
+  - a handler panicked on the request goroutine: the middleware counts it and re-panics, so net/http keeps handling it
+    as before (it logs the stack and drops the connection); the HTTP timer records the request as a 500 when nothing
+    was written yet;
   - the shared render work of a GET (one goroutine serves every identical request in flight) panicked: every waiting
     request gets a 500, and the failure is counted once, not once per waiting request.
 - `api=job` (preview only, see "Deviations"): a panic recovered in a background job of the video worker. `call` is
