@@ -89,9 +89,6 @@ func (w *statusRecorder) Unwrap() http.ResponseWriter {
 }
 
 func patternTemplate(r *http.Request) string {
-	if r.Method == http.MethodConnect {
-		return ""
-	}
 	pattern := r.Pattern
 	if i := strings.IndexByte(pattern, ' '); i >= 0 {
 		pattern = pattern[i+1:]
