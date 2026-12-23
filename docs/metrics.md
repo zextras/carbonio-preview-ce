@@ -8,7 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 Scraped from `GET /internal/metrics` on the service listener (`carbonio.service.host`:`carbonio.service.port`,
 `127.78.0.6:10000` by default). The path is fixed, like in the Quarkus services, and it is not part of the OpenAPI
-document. The service mesh exposes it on port 21505 (sidecar `expose`); the intentions never let a public route reach it.
+document. The service mesh exposes it on port 21504 (sidecar `expose`); the intentions never let a public route reach it.
 
 The body is the Prometheus text format (`text/plain; version=0.0.4`), which is also what a Prometheus 3 scrape receives
 from the Quarkus services. Every series carries the label `service="carbonio-preview"`.

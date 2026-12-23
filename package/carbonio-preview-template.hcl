@@ -15,7 +15,7 @@ services {
     interval = "{{ $check_interval }}"
   }
   meta = {
-    prom_port = "21505"
+    prom_port = "21504"
   }
   tags = [
     "prometheus-exporter"
@@ -29,7 +29,7 @@ services {
             {
               path            = "/internal/metrics",
               local_path_port = 10000
-              listener_port   = 21505
+              listener_port   = 21504
               protocol        = "http"
             }
           ]
