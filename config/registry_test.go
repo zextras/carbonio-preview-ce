@@ -257,6 +257,7 @@ func TestRegisteredKeysSortOrder(t *testing.T) {
 		"carbonio.docs-editor.host",
 		"carbonio.docs-editor.port",
 		"carbonio.docs-editor.protocol",
+		"carbonio.metrics.usage.refresh-interval",
 		"carbonio.postgresql.host",
 		"carbonio.postgresql.port",
 		"carbonio.service-discover.host",

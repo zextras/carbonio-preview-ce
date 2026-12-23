@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -85,6 +86,7 @@ func TestDefaults(t *testing.T) {
 		{"DocumentConversionIP", App.DocumentConversionIP, "127.78.0.6"},
 		{"DocumentConversionPort", App.DocumentConversionPort, "20001"},
 		{"DocumentConversionProtocol", App.DocumentConversionProtocol, "http"},
+		{"MetricsUsageRefreshInterval", App.MetricsUsageRefreshInterval, time.Hour},
 		// application (KV)
 		{"ServiceEnableDocumentPreview", App.ServiceEnableDocumentPreview, true},
 		{"ServiceEnableDocumentThumbnail", App.ServiceEnableDocumentThumbnail, false},
@@ -780,3 +782,67 @@ func TestAppNonNegativeInt_NonInteger(t *testing.T) {
 type errSentinel string
 
 func (e errSentinel) Error() string { return string(e) }
+
+// ─── metrics usage refresh interval ──────────────────────────────────────────
+
+func TestMetricsUsageRefreshIntervalFromFile(t *testing.T) {
+	f := writeTemp(t, "carbonio.metrics.usage.refresh-interval=90s\n")
+	srv := buildKVServer(t, nil)
+	pointConsulAt(t, srv)
+	r, err := resolveWith(f)
+	if err != nil {
+		t.Fatalf("resolveWith: %v", err)
+	}
+	d, err := netDuration(r, "carbonio.metrics.usage.refresh-interval", time.Second)
+	if err != nil {
+		t.Fatalf("netDuration: %v", err)
+	}
+	if d != 90*time.Second {
+		t.Errorf("interval = %v, want 90s", d)
+	}
+}
+
+func TestMetricsUsageRefreshIntervalEnvOverridesFile(t *testing.T) {
+	f := writeTemp(t, "carbonio.metrics.usage.refresh-interval=90s\n")
+	srv := buildKVServer(t, nil)
+	pointConsulAt(t, srv)
+	t.Setenv("NETWORKING_CONFIG_CARBONIO_METRICS_USAGE_REFRESH_INTERVAL", "30m")
+	r, err := resolveWith(f)
+	if err != nil {
+		t.Fatalf("resolveWith: %v", err)
+	}
+	d, err := netDuration(r, "carbonio.metrics.usage.refresh-interval", time.Second)
+	if err != nil {
+		t.Fatalf("netDuration: %v", err)
+	}
+	if d != 30*time.Minute {
+		t.Errorf("interval = %v, want 30m", d)
+	}
+}
+
+func TestMetricsUsageRefreshIntervalEnvLoad(t *testing.T) {
+	t.Setenv("NETWORKING_CONFIG_CARBONIO_METRICS_USAGE_REFRESH_INTERVAL", "30m")
+	srv := buildKVServer(t, nil)
+	if err := loadWithConsul(t, srv); err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if App.MetricsUsageRefreshInterval != 30*time.Minute {
+		t.Errorf("MetricsUsageRefreshInterval = %v, want 30m", App.MetricsUsageRefreshInterval)
+	}
+}
+
+func TestParseFailureMetricsUsageRefreshInterval(t *testing.T) {
+	for _, v := range []string{"PT6H", "abc", "500ms", "0s", "-1h"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv("NETWORKING_CONFIG_CARBONIO_METRICS_USAGE_REFRESH_INTERVAL", v)
+			srv := buildKVServer(t, nil)
+			err := loadWithConsul(t, srv)
+			if err == nil {
+				t.Fatalf("Load() = nil, want error for %q", v)
+			}
+			if !strings.Contains(err.Error(), "carbonio.metrics.usage.refresh-interval") {
+				t.Errorf("error %q does not name the key", err)
+			}
+		})
+	}
+}

@@ -245,6 +245,12 @@ func registerCEKeys() {
 			Default:     "20003",
 			Description: "Port of the PostgreSQL upstream (sidecar)",
 		},
+		{
+			Key:         "carbonio.metrics.usage.refresh-interval",
+			Namespace:   NamespaceNetworking,
+			Default:     "1h",
+			Description: "Interval between two refreshes of the usage gauges (carbonio_usage_preview_*), which query the video-preview database. A Go duration such as 1h, 30m or 90s, at least 1s",
+		},
 	}
 
 	runtime := []KeyEntry{
