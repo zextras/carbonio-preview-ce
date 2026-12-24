@@ -40,7 +40,7 @@ func TestPreregisteredSeries(t *testing.T) {
 	var render, cache []string
 	for _, k := range []string{"image", "pdf", "document", "video"} {
 		for _, o := range []string{"preview", "thumbnail"} {
-			for _, out := range []string{"success", "error"} {
+			for _, out := range []string{"success", "failure"} {
 				render = append(render, fmt.Sprintf("kind=%s,operation=%s,outcome=%s", k, o, out))
 			}
 			for _, r := range []string{"hit", "miss", "shared"} {
@@ -59,8 +59,8 @@ func TestPreregisteredSeries(t *testing.T) {
 		"carbonio_preview_cache_bytes":           {""},
 		"carbonio_preview_cache_capacity_bytes":  {""},
 		"carbonio_preview_cache_evictions_total": {""},
-		"carbonio_preview_video_jobs_total":      want("result=ready", "result=unsupported", "result=render_error", "result=source_missing", "result=connectivity_error", "result=interrupted"),
-		"carbonio_preview_video_ffmpeg_seconds":  want("outcome=error,step=probe", "outcome=success,step=probe", "outcome=error,step=extract", "outcome=success,step=extract"),
+		"carbonio_preview_video_jobs_total":      want("status=ready", "status=unsupported", "status=render_error", "status=source_missing", "status=connectivity_error", "status=interrupted"),
+		"carbonio_preview_video_ffmpeg_seconds":  want("outcome=failure,step=probe", "outcome=success,step=probe", "outcome=failure,step=extract", "outcome=success,step=extract"),
 		"go_goroutines":                          {""},
 		"process_resident_memory_bytes":          {""},
 	}
@@ -210,12 +210,12 @@ func TestTimersAndCounters(t *testing.T) {
 		}
 		return 0
 	}
-	r0 := before("carbonio_preview_render_seconds", "kind=pdf,operation=thumbnail,outcome=error")
+	r0 := before("carbonio_preview_render_seconds", "kind=pdf,operation=thumbnail,outcome=failure")
 	ObserveRender("pdf", "thumbnail", time.Now().Add(-time.Second), false)
-	if v := value(t, "carbonio_preview_render_seconds", "kind=pdf,operation=thumbnail,outcome=error"); v != r0+1 {
+	if v := value(t, "carbonio_preview_render_seconds", "kind=pdf,operation=thumbnail,outcome=failure"); v != r0+1 {
 		t.Errorf("render count = %v", v)
 	}
-	m := find(t, "carbonio_preview_render_seconds", "kind=pdf,operation=thumbnail,outcome=error")
+	m := find(t, "carbonio_preview_render_seconds", "kind=pdf,operation=thumbnail,outcome=failure")
 	if s := m.GetHistogram().GetSampleSum(); s < 1 {
 		t.Errorf("render sum = %v, want >= 1", s)
 	}
@@ -232,9 +232,9 @@ func TestTimersAndCounters(t *testing.T) {
 		t.Errorf("slot wait abandoned = %v", v)
 	}
 
-	j0 := before("carbonio_preview_video_jobs_total", "result=interrupted")
+	j0 := before("carbonio_preview_video_jobs_total", "status=interrupted")
 	VideoJob(VideoInterrupted)
-	if v := value(t, "carbonio_preview_video_jobs_total", "result=interrupted"); v != j0+1 {
+	if v := value(t, "carbonio_preview_video_jobs_total", "status=interrupted"); v != j0+1 {
 		t.Errorf("video job = %v", v)
 	}
 
@@ -255,8 +255,8 @@ func TestDependencyPreregistrationAndObservation(t *testing.T) {
 		}
 	}
 	want := []string{
-		"dependency=depx,operation=op1,outcome=error", "dependency=depx,operation=op1,outcome=success",
-		"dependency=depx,operation=op2,outcome=error", "dependency=depx,operation=op2,outcome=success",
+		"dependency=depx,operation=op1,outcome=failure", "dependency=depx,operation=op1,outcome=success",
+		"dependency=depx,operation=op2,outcome=failure", "dependency=depx,operation=op2,outcome=success",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v want %v", got, want)

@@ -62,7 +62,7 @@ func TestRenderTimer_KindOperationAndOutcome(t *testing.T) {
 			name:   "image render error",
 			method: func() string { return http.MethodGet }, target: func() string { return "/preview/image" + id + next() + "/100x100/?service_type=files" },
 			setup:  func(t *testing.T) { t.Cleanup(stubImageThumbnail("", "", "", "", nil, errors.New("bad"))) },
-			status: 400, kind: "image", op: "preview", out: "error",
+			status: 400, kind: "image", op: "preview", out: "failure",
 		},
 		{
 			name:   "pdf preview",
@@ -80,7 +80,7 @@ func TestRenderTimer_KindOperationAndOutcome(t *testing.T) {
 			name:   "pdf render error",
 			method: func() string { return http.MethodGet }, target: func() string { return "/preview/pdf" + id + next() + "/?service_type=files" },
 			setup:  func(t *testing.T) { t.Cleanup(stubPDFSlice(nil, errors.New("corrupt"))) },
-			status: 400, kind: "pdf", op: "preview", out: "error",
+			status: 400, kind: "pdf", op: "preview", out: "failure",
 		},
 		{
 			name:   "document preview",
@@ -427,7 +427,7 @@ func TestRenderTimer_PDFRenderAbandonedByTheCallerIsNotRecorded(t *testing.T) {
 			t.Cleanup(stubPDFRasterize(nil, cause))
 			h := newInstrumentedServer(t, &mockStore{blob: []byte(fakePDFBytes)})
 			count := func(op string) float64 {
-				return renderCount(t, "pdf", op, "error") + renderCount(t, "pdf", op, "success")
+				return renderCount(t, "pdf", op, "failure") + renderCount(t, "pdf", op, "success")
 			}
 			p0, t0 := count("preview"), count("thumbnail")
 			if rec := serveRequest(h, http.MethodGet, "/preview/pdf/"+validUUID+"/"+strconv.Itoa(300+len(cause.Error()))+"/?service_type=files"); rec.Code != 503 {

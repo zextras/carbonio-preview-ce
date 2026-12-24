@@ -58,7 +58,7 @@ func (s *midCopyFailStore) RetrieveDataStreaming(context.Context, string, int, s
 
 func videoJobCount(t *testing.T, result string) float64 {
 	t.Helper()
-	return metricstest.Gather(t).Value("carbonio_preview_video_jobs_total", map[string]string{"result": result})
+	return metricstest.Gather(t).Value("carbonio_preview_video_jobs_total", map[string]string{"status": result})
 }
 
 func ffmpegCount(t *testing.T, step, outcome string) float64 {
@@ -129,12 +129,12 @@ func TestVideoJobMetrics(t *testing.T) {
 			name: "probe error is a render error", store: func() storage.Client { return fastDownloadStore() },
 			probe:   func(context.Context) (string, error) { return "", errors.New("no video stream") },
 			extract: jpeg,
-			want:    outcome{map[string]float64{"render_error": 1}, map[[2]string]float64{{"probe", "error"}: 1}},
+			want:    outcome{map[string]float64{"render_error": 1}, map[[2]string]float64{{"probe", "failure"}: 1}},
 		},
 		{
 			name: "extract error is a render error", store: func() storage.Client { return fastDownloadStore() }, probe: h264,
 			extract: func(context.Context) ([]byte, error) { return nil, errors.New("corrupt frame") },
-			want:    outcome{map[string]float64{"render_error": 1}, map[[2]string]float64{{"probe", "success"}: 1, {"extract", "error"}: 1}},
+			want:    outcome{map[string]float64{"render_error": 1}, map[[2]string]float64{{"probe", "success"}: 1, {"extract", "failure"}: 1}},
 		},
 		{
 			name:  "source gone from storage",
@@ -165,7 +165,7 @@ func TestVideoJobMetrics(t *testing.T) {
 			}
 			ffBefore := map[[2]string]float64{}
 			for _, step := range []string{"probe", "extract"} {
-				for _, out := range []string{"success", "error"} {
+				for _, out := range []string{"success", "failure"} {
 					ffBefore[[2]string{step, out}] = ffmpegCount(t, step, out)
 				}
 			}
@@ -326,9 +326,9 @@ func TestVideoJobMetrics(t *testing.T) {
 		stubFFmpeg(t, func(c context.Context) (string, error) { cancel(); <-c.Done(); return "", c.Err() }, jpeg)
 		w := makeWorkerWithSem(dbStore, fastDownloadStore(), 3)
 		row := claimedVideoRow(t, dbStore, w, "ff_probe_intr")
-		pe, ps := ffmpegCount(t, "probe", "error"), ffmpegCount(t, "probe", "success")
+		pe, ps := ffmpegCount(t, "probe", "failure"), ffmpegCount(t, "probe", "success")
 		w.attempt(ctx, row)
-		if ffmpegCount(t, "probe", "error") != pe || ffmpegCount(t, "probe", "success") != ps {
+		if ffmpegCount(t, "probe", "failure") != pe || ffmpegCount(t, "probe", "success") != ps {
 			t.Error("a probe killed by shutdown was recorded")
 		}
 
@@ -336,9 +336,9 @@ func TestVideoJobMetrics(t *testing.T) {
 		defer cancel2()
 		stubFFmpeg(t, h264, func(c context.Context) ([]byte, error) { cancel2(); <-c.Done(); return nil, c.Err() })
 		row2 := claimedVideoRow(t, dbStore, w, "ff_extract_intr")
-		ee, es := ffmpegCount(t, "extract", "error"), ffmpegCount(t, "extract", "success")
+		ee, es := ffmpegCount(t, "extract", "failure"), ffmpegCount(t, "extract", "success")
 		w.attempt(ctx2, row2)
-		if ffmpegCount(t, "extract", "error") != ee || ffmpegCount(t, "extract", "success") != es {
+		if ffmpegCount(t, "extract", "failure") != ee || ffmpegCount(t, "extract", "success") != es {
 			t.Error("an extraction killed by shutdown was recorded")
 		}
 	})
@@ -348,9 +348,9 @@ func TestVideoJobMetrics(t *testing.T) {
 		stubFFmpeg(t, h264, func(c context.Context) ([]byte, error) { <-c.Done(); return nil, c.Err() })
 		w := makeWorkerWithSem(dbStore, fastDownloadStore(), 3)
 		row := claimedVideoRow(t, dbStore, w, "ceiling")
-		before := ffmpegCount(t, "extract", "error")
+		before := ffmpegCount(t, "extract", "failure")
 		w.attempt(context.Background(), row)
-		if got := ffmpegCount(t, "extract", "error") - before; got != 1 {
+		if got := ffmpegCount(t, "extract", "failure") - before; got != 1 {
 			t.Errorf("extract error delta = %v, want 1", got)
 		}
 	})
@@ -370,7 +370,7 @@ func TestVideoJobMetrics(t *testing.T) {
 		w := makeWorkerWithSem(dbStore, client, 3)
 		dep := func() float64 {
 			return metricstest.Gather(t).Value("carbonio_preview_dependency_requests_seconds",
-				map[string]string{"dependency": "storage", "operation": "download", "outcome": "error"})
+				map[string]string{"dependency": "storage", "operation": "download", "outcome": "failure"})
 		}
 
 		row := claimedVideoRow(t, dbStore, w, "stall")

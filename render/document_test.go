@@ -424,7 +424,7 @@ func docsEditorCount(t *testing.T, operation, outcome string) float64 {
 func TestDocsEditorMetrics_PreregisteredAtStartup(t *testing.T) {
 	s := metricstest.Gather(t)
 	for _, op := range []string{"convert_pdf", "convert_image"} {
-		for _, out := range []string{"success", "error"} {
+		for _, out := range []string{"success", "failure"} {
 			if !s.Has("carbonio_preview_dependency_requests_seconds", map[string]string{"dependency": "docs_editor", "operation": op, "outcome": out}) {
 				t.Errorf("docs_editor/%s/%s not preregistered", op, out)
 			}
@@ -468,12 +468,12 @@ func TestDocsEditorMetrics_EveryRetryAttemptIsCounted(t *testing.T) {
 		_, _ = w.Write([]byte("%PDF"))
 	}))
 	defer srv.Close()
-	errBefore := docsEditorCount(t, "convert_pdf", "error")
+	errBefore := docsEditorCount(t, "convert_pdf", "failure")
 	okBefore := docsEditorCount(t, "convert_pdf", "success")
 	if _, err := CollaboraConvert(context.Background(), []byte("x"), "", srv.URL+"/pdf", time.Second); err != nil {
 		t.Fatalf("CollaboraConvert: %v", err)
 	}
-	if got := docsEditorCount(t, "convert_pdf", "error"); got != errBefore+1 {
+	if got := docsEditorCount(t, "convert_pdf", "failure"); got != errBefore+1 {
 		t.Errorf("error count = %v, want %v (the 503)", got, errBefore+1)
 	}
 	if got := docsEditorCount(t, "convert_pdf", "success"); got != okBefore+1 {
@@ -486,11 +486,11 @@ func TestDocsEditorMetrics_ClientErrorIsError(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer srv.Close()
-	before := docsEditorCount(t, "convert_image", "error")
+	before := docsEditorCount(t, "convert_image", "failure")
 	if _, err := CollaboraConvert(context.Background(), []byte("x"), "", srv.URL+"/png", time.Second); err == nil {
 		t.Fatal("want an error")
 	}
-	if got := docsEditorCount(t, "convert_image", "error"); got != before+1 {
+	if got := docsEditorCount(t, "convert_image", "failure"); got != before+1 {
 		t.Errorf("error count = %v, want %v", got, before+1)
 	}
 }
@@ -507,7 +507,7 @@ func TestDocsEditorMetrics_AbandonedConversionIsNotRecordedButAStallIs(t *testin
 	defer close(release)
 
 	total := func() float64 {
-		return docsEditorCount(t, "convert_pdf", "error") + docsEditorCount(t, "convert_pdf", "success")
+		return docsEditorCount(t, "convert_pdf", "failure") + docsEditorCount(t, "convert_pdf", "success")
 	}
 	before := total()
 	ctx, cancel := context.WithCancel(context.Background())

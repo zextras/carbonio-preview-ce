@@ -37,7 +37,7 @@ const (
 var (
 	kinds      = []string{"image", "pdf", "document", "video"}
 	operations = []string{"preview", "thumbnail"}
-	outcomes   = []string{"success", "error"}
+	outcomes   = []string{"success", "failure"}
 	pools      = []string{PoolRender, PoolVideo}
 
 	durationBuckets = []float64{0.005, 0.025, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
@@ -79,7 +79,7 @@ var (
 	videoJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "carbonio_preview_video_jobs_total",
 		Help: "Video generation attempts by the outcome they reached.",
-	}, []string{"result"})
+	}, []string{"status"})
 
 	ffmpegSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "carbonio_preview_video_ffmpeg_seconds",
@@ -155,7 +155,7 @@ func outcomeLabel(ok bool) string {
 	if ok {
 		return "success"
 	}
-	return "error"
+	return "failure"
 }
 
 func ObserveRender(kind, operation string, start time.Time, ok bool) {
@@ -174,8 +174,8 @@ func ObserveSlotWait(pool string, start time.Time, acquired bool) {
 	slotWait.WithLabelValues(pool, outcome).Observe(time.Since(start).Seconds())
 }
 
-func VideoJob(result string) {
-	videoJobs.WithLabelValues(result).Inc()
+func VideoJob(status string) {
+	videoJobs.WithLabelValues(status).Inc()
 }
 
 func ObserveFFmpeg(step string, start time.Time, ok bool) {
