@@ -16,6 +16,7 @@ import (
 
 	"github.com/zextras/carbonio-preview-ce/v4/cache"
 	"github.com/zextras/carbonio-preview-ce/v4/config"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 	"github.com/zextras/carbonio-preview-ce/v4/render"
 	"github.com/zextras/carbonio-preview-ce/v4/server/apispec"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
@@ -76,7 +77,7 @@ func (r runner) image(logErr func(error), data []byte, width, height int, output
 		return nil, err
 	}
 	defer r.l.render.release()
-	start := time.Now()
+	start := metrics.Now()
 	out, err := imageThumbnailFunc(data, width, height, outputFormat, quality, shape, cropMode)
 	observeRender(r.op, start, err == nil)
 	if err != nil {
@@ -91,7 +92,7 @@ func (r runner) pdfSlice(data []byte, firstPage, lastPage int) ([]byte, error) {
 		return nil, err
 	}
 	defer r.l.render.release()
-	start := time.Now()
+	start := metrics.Now()
 	out, err := pdfSliceFunc(r.wait, data, firstPage, lastPage)
 	if !renderAbandoned(err) {
 		observeRender(r.op, start, err == nil)
@@ -108,7 +109,7 @@ func (r runner) pdfRasterize(data []byte, width, height int, outputFormat, quali
 		return nil, err
 	}
 	defer r.l.render.release()
-	start := time.Now()
+	start := metrics.Now()
 	out, err := pdfRasterizeFunc(r.wait, data, 0, width, height, outputFormat, quality, shape)
 	if !renderAbandoned(err) {
 		observeRender(r.op, start, err == nil)

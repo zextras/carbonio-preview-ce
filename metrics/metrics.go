@@ -147,6 +147,8 @@ func init() {
 	}
 }
 
+var Now = time.Now
+
 func Handler() http.Handler {
 	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 }
@@ -159,7 +161,7 @@ func outcomeLabel(ok bool) string {
 }
 
 func ObserveRender(kind, operation string, start time.Time, ok bool) {
-	renderSeconds.WithLabelValues(kind, operation, outcomeLabel(ok)).Observe(time.Since(start).Seconds())
+	renderSeconds.WithLabelValues(kind, operation, outcomeLabel(ok)).Observe(Now().Sub(start).Seconds())
 }
 
 func CacheRequest(kind, operation, result string) {
@@ -171,7 +173,7 @@ func ObserveSlotWait(pool string, start time.Time, acquired bool) {
 	if acquired {
 		outcome = "acquired"
 	}
-	slotWait.WithLabelValues(pool, outcome).Observe(time.Since(start).Seconds())
+	slotWait.WithLabelValues(pool, outcome).Observe(Now().Sub(start).Seconds())
 }
 
 func VideoJob(status string) {
@@ -179,7 +181,7 @@ func VideoJob(status string) {
 }
 
 func ObserveFFmpeg(step string, start time.Time, ok bool) {
-	ffmpegSeconds.WithLabelValues(step, outcomeLabel(ok)).Observe(time.Since(start).Seconds())
+	ffmpegSeconds.WithLabelValues(step, outcomeLabel(ok)).Observe(Now().Sub(start).Seconds())
 }
 
 func PreregisterDependency(dependency string, ops ...string) {
@@ -191,5 +193,5 @@ func PreregisterDependency(dependency string, ops ...string) {
 }
 
 func ObserveDependency(dependency, operation string, start time.Time, ok bool) {
-	dependencySeconds.WithLabelValues(dependency, operation, outcomeLabel(ok)).Observe(time.Since(start).Seconds())
+	dependencySeconds.WithLabelValues(dependency, operation, outcomeLabel(ok)).Observe(Now().Sub(start).Seconds())
 }

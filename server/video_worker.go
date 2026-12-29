@@ -719,7 +719,7 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 		slog.Debug("VideoWorker: using stored codec (skip re-probe)",
 			"file_id", row.FileID, "version", row.Version, "codec", res.codec)
 	} else {
-		start := time.Now()
+		start := metrics.Now()
 		codec, err := videoDetectCodecFromFileFunc(extractCtx, tmpName)
 		if ctx.Err() == nil {
 			metrics.ObserveFFmpeg(metrics.StepProbe, start, err == nil)
@@ -733,7 +733,7 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 	if !isSupportedVideoCodec(res.codec) {
 		return res
 	}
-	start := time.Now()
+	start := metrics.Now()
 	res.jpg, res.extractErr = videoFirstFrameFromFileFunc(extractCtx, tmpName)
 	if ctx.Err() == nil {
 		metrics.ObserveFFmpeg(metrics.StepExtract, start, res.extractErr == nil)
@@ -785,7 +785,7 @@ func (w *VideoWorker) acquireSem(ctx context.Context) error {
 	}
 	w.slotWaiters.Add(1)
 	defer w.slotWaiters.Add(-1)
-	start := time.Now()
+	start := metrics.Now()
 	select {
 	case w.deps.VideoSem <- struct{}{}:
 		if err := ctx.Err(); err != nil {

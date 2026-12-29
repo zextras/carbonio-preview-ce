@@ -29,9 +29,13 @@ func (s *streamErrStore) RetrieveDataStreaming(context.Context, string, int, str
 	return nil, s.err
 }
 
-type blockingUploadStore struct{ controllableStore }
+type blockingUploadStore struct {
+	controllableStore
+	entered chan struct{}
+}
 
 func (s *blockingUploadStore) StoreData(ctx context.Context, _ string, _ int, _ string, _ string, _ []byte) (string, error) {
+	close(s.entered)
 	<-ctx.Done()
 	return "", ctx.Err()
 }
@@ -227,7 +231,7 @@ func TestVideoJobMetrics(t *testing.T) {
 		before, aband := videoJobCount(t, "interrupted"), slotWaitCount(t, "video", "abandoned")
 		done := make(chan struct{})
 		go func() { defer close(done); w.attempt(ctx, row) }()
-		waitFor(t, func() bool { return w.slotWaiters.Load() == 1 }, "the job to wait for a slot")
+		spinUntil(t, func() bool { return w.slotWaiters.Load() == 1 }, "the job to wait for a slot")
 		cancel()
 		select {
 		case <-done:
@@ -246,15 +250,20 @@ func TestVideoJobMetrics(t *testing.T) {
 		stubFFmpeg(t, h264, jpeg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		store := &blockingUploadStore{controllableStore{
+		store := &blockingUploadStore{controllableStore: controllableStore{
 			readers: []io.ReadCloser{io.NopCloser(strings.NewReader(strings.Repeat("X", 64)))},
-		}}
+		}, entered: make(chan struct{})}
 		w := makeWorkerWithSem(dbStore, store, 3)
 		row := claimedVideoRow(t, dbStore, w, "intr_upload")
 		before, conn := videoJobCount(t, "interrupted"), videoJobCount(t, "connectivity_error")
 		done := make(chan struct{})
 		go func() { defer close(done); w.attempt(ctx, row) }()
-		time.AfterFunc(100*time.Millisecond, cancel)
+		select {
+		case <-store.entered:
+		case <-time.After(slotWatchdog):
+			t.Fatal("the upload never started")
+		}
+		cancel()
 		select {
 		case <-done:
 		case <-time.After(slotWatchdog):
@@ -357,22 +366,29 @@ func TestVideoJobMetrics(t *testing.T) {
 
 	t.Run("stalled storage header wait is a dependency error and a connectivity error, a shutdown is neither", func(t *testing.T) {
 		release := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-release:
-			case <-r.Context().Done():
-			}
-		}))
-		defer srv.Close()
 		defer close(release)
-		swap(t, &readIdleTimeout, 100*time.Millisecond)
-		client := storage.NewDirectClient(srv.URL, "download", "upload", "delete", time.Second)
-		w := makeWorkerWithSem(dbStore, client, 3)
+		newStalledServer := func(arrived chan<- struct{}) *httptest.Server {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case arrived <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			t.Cleanup(srv.Close)
+			return srv
+		}
 		dep := func() float64 {
 			return metricstest.Gather(t).Value("carbonio_preview_dependency_requests_seconds",
 				map[string]string{"dependency": "storage", "operation": "download", "outcome": "failure"})
 		}
 
+		swap(t, &readIdleTimeout, time.Nanosecond)
+		stalled := newStalledServer(make(chan struct{}, 1))
+		w := makeWorkerWithSem(dbStore, storage.NewDirectClient(stalled.URL, "download", "upload", "delete", time.Second), 3)
 		row := claimedVideoRow(t, dbStore, w, "stall")
 		dep0 := dep()
 		wantOnly(t, jobDelta(t, func() { w.attempt(context.Background(), row) }), "connectivity_error")
@@ -381,11 +397,28 @@ func TestVideoJobMetrics(t *testing.T) {
 		}
 
 		swap(t, &readIdleTimeout, time.Minute)
-		row2 := claimedVideoRow(t, dbStore, w, "stall_intr")
+		arrived := make(chan struct{}, 1)
+		blocked := newStalledServer(arrived)
+		w2 := makeWorkerWithSem(dbStore, storage.NewDirectClient(blocked.URL, "download", "upload", "delete", time.Second), 3)
+		row2 := claimedVideoRow(t, dbStore, w2, "stall_intr")
 		ctx, cancel := context.WithCancel(context.Background())
-		time.AfterFunc(100*time.Millisecond, cancel)
+		defer cancel()
 		dep1 := dep()
-		wantOnly(t, jobDelta(t, func() { w.attempt(ctx, row2) }), "interrupted")
+		wantOnly(t, jobDelta(t, func() {
+			done := make(chan struct{})
+			go func() { defer close(done); w2.attempt(ctx, row2) }()
+			select {
+			case <-arrived:
+			case <-time.After(slotWatchdog):
+				t.Error("the download request never reached the storage")
+			}
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(slotWatchdog):
+				t.Error("attempt did not end")
+			}
+		}), "interrupted")
 		if got := dep() - dep1; got != 0 {
 			t.Errorf("shutdown during the download recorded a dependency error: delta %v", got)
 		}
@@ -459,14 +492,24 @@ func TestUsageEngineLifecycleFollowsTheVideoDB(t *testing.T) {
 	defer cancel()
 	s.StartVideoDBAsync(runCtx, cfg)
 
-	ready := map[string]string{"status": "ready"}
-	waitFor2 := func(cond func(metricstest.Scrape) bool, what string) {
-		t.Helper()
-		if !pollUntil(30*time.Second, 50*time.Millisecond, func() bool { return cond(metricstest.Gather(t)) }) {
-			t.Fatalf("timed out waiting for: %s", what)
-		}
+	initDone := make(chan struct{})
+	go func() { s.videoInit.Wait(); close(initDone) }()
+	select {
+	case <-initDone:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the video DB never came up")
 	}
-	waitFor2(func(g metricstest.Scrape) bool { return g.Has("carbonio_usage_preview_videos", ready) }, "the first usage refresh")
+	s.videoMu.Lock()
+	engine := s.usage
+	s.videoMu.Unlock()
+	if engine == nil {
+		t.Fatal("usage engine not registered after the video DB came up")
+	}
+	select {
+	case <-engine.FirstRefresh():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first usage refresh never completed")
+	}
 
 	g := metricstest.Gather(t)
 	for status, want := range map[string]float64{"ready": 2, "pending": 1, "generating": 0, "unsupported": 0, "failed": 0} {
@@ -474,7 +517,6 @@ func TestUsageEngineLifecycleFollowsTheVideoDB(t *testing.T) {
 			t.Errorf("videos{%s} = %v, want %v", status, got, want)
 		}
 	}
-	waitFor2(func(g metricstest.Scrape) bool { return g.Has("carbonio_usage_preview_videos_viewed_last7d", nil) }, "the viewed gauge")
 	if got := metricstest.Gather(t).Value("carbonio_usage_preview_videos_viewed_last7d", nil); got != 2 {
 		t.Errorf("viewed_last7d = %v, want 2", got)
 	}
@@ -484,9 +526,9 @@ func TestUsageEngineLifecycleFollowsTheVideoDB(t *testing.T) {
 			t.Errorf("errors{%s} = %v, want 0", metric, got)
 		}
 	}
-	waitFor2(func(g metricstest.Scrape) bool {
-		return g.Value("carbonio_usage_refresh_last_success_timestamp_seconds", map[string]string{"metric": "carbonio.usage.preview.videos"}) > 0
-	}, "the last success timestamp")
+	if got := g.Value("carbonio_usage_refresh_last_success_timestamp_seconds", map[string]string{"metric": "carbonio.usage.preview.videos"}); got <= 0 {
+		t.Errorf("last success timestamp = %v, want > 0", got)
+	}
 	if got := metricstest.Gather(t).Value("carbonio_preview_db_pool_max_connections", nil); got != 7 {
 		t.Errorf("db pool max connections = %v, want 7", got)
 	}
@@ -496,7 +538,7 @@ func TestUsageEngineLifecycleFollowsTheVideoDB(t *testing.T) {
 		t.Errorf("the pool gauge survives stopVideo")
 	}
 	s.videoMu.Lock()
-	engine := s.usage
+	engine = s.usage
 	s.videoMu.Unlock()
 	if engine != nil {
 		t.Errorf("usage engine still registered after stopVideo")

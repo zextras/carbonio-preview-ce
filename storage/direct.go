@@ -87,7 +87,7 @@ func (c *DirectClient) do(req *http.Request) (*http.Response, error) {
 }
 
 func timedDo(operation string, req *http.Request, okNotFound bool, do func(*http.Request) (*http.Response, error)) (*http.Response, error) {
-	start := time.Now()
+	start := metrics.Now()
 	resp, err := do(req)
 	if err != nil && Abandoned(req.Context()) {
 		return resp, err

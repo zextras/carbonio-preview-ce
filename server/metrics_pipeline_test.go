@@ -9,13 +9,28 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zextras/carbonio-preview-ce/v4/cache"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 	"github.com/zextras/carbonio-preview-ce/v4/metrics/metricstest"
 )
+
+type fakeClock struct{ ns atomic.Int64 }
+
+func installFakeClock(t *testing.T) *fakeClock {
+	t.Helper()
+	c := &fakeClock{}
+	base := time.Unix(1000, 0)
+	swap(t, &metrics.Now, func() time.Time { return base.Add(time.Duration(c.ns.Load())) })
+	return c
+}
+
+func (c *fakeClock) advance(d time.Duration) { c.ns.Add(int64(d)) }
 
 func renderLabels(kind, operation, outcome string) map[string]string {
 	return map[string]string{"kind": kind, "operation": operation, "outcome": outcome}
@@ -162,6 +177,7 @@ func TestRenderTimer_UnknownOperationIsNotObserved(t *testing.T) {
 
 func TestRenderTimerExcludesTheSlotWait(t *testing.T) {
 	const hold = 200 * time.Millisecond
+	clock := installFakeClock(t)
 	lim := newLimits(1)
 	t.Cleanup(stubImageThumbnail("", "", "", "", []byte("o"), nil))
 	mux := slotMux(lim, &mockStore{}, nil)
@@ -174,16 +190,16 @@ func TestRenderTimerExcludesTheSlotWait(t *testing.T) {
 	req.Header.Set("Content-Type", ct)
 	done := serveAsync(mux, req)
 	waitParked(t, lim)
-	time.Sleep(hold)
+	clock.advance(hold)
 	<-lim.render
 	if rec := waitRec(t, done); rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	s := metricstest.Gather(t)
-	if got := s.Sum("carbonio_preview_slot_wait_seconds", slotWaitLabels("render", "acquired")) - waitSum; got < hold.Seconds()*0.9 {
-		t.Errorf("slot wait recorded %.3fs, want >= %.3fs", got, hold.Seconds()*0.9)
+	if got := s.Sum("carbonio_preview_slot_wait_seconds", slotWaitLabels("render", "acquired")) - waitSum; got != hold.Seconds() {
+		t.Errorf("slot wait recorded %.3fs, want %.3fs", got, hold.Seconds())
 	}
-	if got := s.Sum("carbonio_preview_render_seconds", renderLabels("image", "thumbnail", "success")) - renderSum; got >= hold.Seconds()/2 {
+	if got := s.Sum("carbonio_preview_render_seconds", renderLabels("image", "thumbnail", "success")) - renderSum; got != 0 {
 		t.Errorf("render timer recorded %.3fs: the slot wait leaked into it", got)
 	}
 }
@@ -227,27 +243,26 @@ func TestCacheRequests_SharedJoinersAndLeftCallers(t *testing.T) {
 	const op = "getPdfPreview"
 	miss0, shared0 := cacheRequestCount(t, "pdf", "preview", "miss"), cacheRequestCount(t, "pdf", "preview", "shared")
 
-	results := make(chan error, 3)
-	go func() { _, err := lim.serve(context.Background(), c, op, "k", work); results <- err }()
+	ctx := context.Background()
+	f, _, cached := lim.join(ctx, c, op, "k", work)
+	if cached {
+		t.Fatal("unexpected cache hit")
+	}
 	<-started
 	for i := 0; i < 2; i++ {
-		go func() {
-			_, err := lim.serve(context.Background(), c, op, "k", func(runner) (cache.Entry, error) { return cache.Entry{}, errors.New("must join, not start") })
-			results <- err
-		}()
-	}
-	deadline := time.Now().Add(slotWatchdog)
-	for cacheRequestCount(t, "pdf", "preview", "shared")-shared0 < 2 {
-		if time.Now().After(deadline) {
-			t.Fatal("joiners were never counted as shared")
+		jf, _, cached := lim.join(ctx, c, op, "k", func(runner) (cache.Entry, error) { return cache.Entry{}, errors.New("must join, not start") })
+		if cached || jf != f {
+			t.Fatal("a second caller must join the running flight")
 		}
-		time.Sleep(time.Millisecond)
 	}
 	close(release)
-	for i := 0; i < 3; i++ {
-		if err := <-results; err != nil {
-			t.Errorf("serve: %v", err)
-		}
+	select {
+	case <-f.done:
+	case <-time.After(slotWatchdog):
+		t.Fatal("the flight never finished")
+	}
+	if f.err != nil {
+		t.Errorf("flight: %v", f.err)
 	}
 	if got := cacheRequestCount(t, "pdf", "preview", "miss") - miss0; got != 1 {
 		t.Errorf("miss delta = %v, want 1", got)
@@ -268,6 +283,7 @@ func TestCacheRequests_SharedJoinersAndLeftCallers(t *testing.T) {
 }
 
 func TestSlotWait_AcquiredAbandonedAndUnlimited(t *testing.T) {
+	clock := installFakeClock(t)
 	acq0, aband0 := slotWaitCount(t, "render", "acquired"), slotWaitCount(t, "render", "abandoned")
 
 	unlimited := newLimits(0)
@@ -290,7 +306,7 @@ func TestSlotWait_AcquiredAbandonedAndUnlimited(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- lim.acquire(ctx, lim.render, false) }()
 	waitParked(t, lim)
-	time.Sleep(50 * time.Millisecond)
+	clock.advance(50 * time.Millisecond)
 	cancel()
 	if err := <-errCh; !errors.Is(err, context.Canceled) {
 		t.Fatalf("acquire = %v", err)
@@ -298,8 +314,8 @@ func TestSlotWait_AcquiredAbandonedAndUnlimited(t *testing.T) {
 	if got := slotWaitCount(t, "render", "abandoned") - aband0; got != 1 {
 		t.Errorf("abandoned delta = %v, want 1", got)
 	}
-	if sum := metricstest.Gather(t).Sum("carbonio_preview_slot_wait_seconds", slotWaitLabels("render", "abandoned")); sum < 0.04 {
-		t.Errorf("abandoned wait sum = %v, want the ~50ms the caller waited", sum)
+	if sum := metricstest.Gather(t).Sum("carbonio_preview_slot_wait_seconds", slotWaitLabels("render", "abandoned")); sum != 0.05 {
+		t.Errorf("abandoned wait sum = %v, want the 50ms the caller waited", sum)
 	}
 
 	done, cancelDone := context.WithCancel(context.Background())
@@ -362,7 +378,7 @@ func TestGauges_ReadLiveStateAtScrape(t *testing.T) {
 	first := post()
 	<-entered
 	second := post()
-	waitFor(t, func() bool {
+	spinUntil(t, func() bool {
 		g := metricstest.Gather(t)
 		return g.Value("carbonio_preview_slots_in_use", map[string]string{"pool": "render"}) == 1 &&
 			g.Value("carbonio_preview_slot_waiters", map[string]string{"pool": "render"}) == 1
@@ -370,11 +386,11 @@ func TestGauges_ReadLiveStateAtScrape(t *testing.T) {
 	close(release)
 	waitRec(t, first)
 	waitRec(t, second)
-	waitFor(t, func() bool {
-		g := metricstest.Gather(t)
-		return g.Value("carbonio_preview_slots_in_use", map[string]string{"pool": "render"}) == 0 &&
-			g.Value("carbonio_preview_slot_waiters", map[string]string{"pool": "render"}) == 0
-	}, "slots drained")
+	g = metricstest.Gather(t)
+	if g.Value("carbonio_preview_slots_in_use", map[string]string{"pool": "render"}) != 0 ||
+		g.Value("carbonio_preview_slot_waiters", map[string]string{"pool": "render"}) != 0 {
+		t.Error("render slots not drained after both requests finished")
+	}
 
 	sem := s.worker.deps.VideoSem
 	for i := 0; i < cap(sem); i++ {
@@ -383,7 +399,7 @@ func TestGauges_ReadLiveStateAtScrape(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.worker.acquireSem(ctx) }()
-	waitFor(t, func() bool {
+	spinUntil(t, func() bool {
 		g := metricstest.Gather(t)
 		return g.Value("carbonio_preview_slots_in_use", map[string]string{"pool": "video"}) == 2 &&
 			g.Value("carbonio_preview_slot_waiters", map[string]string{"pool": "video"}) == 1
@@ -409,14 +425,13 @@ func TestGauges_ReadLiveStateAtScrape(t *testing.T) {
 	}
 }
 
-func waitFor(t *testing.T, cond func() bool, what string) {
+func spinUntil(t *testing.T, cond func() bool, what string) {
 	t.Helper()
-	deadline := time.Now().Add(slotWatchdog)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for: %s", what)
+	for i := 0; !cond(); i++ {
+		if i > 1_000_000 {
+			t.Fatalf("gave up waiting for: %s", what)
 		}
-		time.Sleep(time.Millisecond)
+		runtime.Gosched()
 	}
 }
 

@@ -75,7 +75,7 @@ func (l *limits) acquire(ctx context.Context, s slots, evenIfDone bool) error {
 	if s == nil {
 		return nil
 	}
-	start := time.Now()
+	start := metrics.Now()
 	err := l.take(ctx, s, evenIfDone)
 	metrics.ObserveSlotWait(metrics.PoolRender, start, err == nil)
 	return err

@@ -149,7 +149,7 @@ func collaboraConvertOnce(
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(payload.body()), nil }
 	req.Header.Set("Content-Type", payload.contentType)
 
-	start := time.Now()
+	start := metrics.Now()
 	resp, err := storage.DoWithInactivity(collaboraHTTP.Load(), req, idle)
 	if err == nil || !storage.Abandoned(ctx) {
 		metrics.ObserveDependency("docs_editor", convertOperation(req.URL.Path), start, err == nil && resp.StatusCode < 400)

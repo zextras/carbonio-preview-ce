@@ -190,14 +190,16 @@ func TestHTTPMetrics_UnmatchedRedirectsAndMethods(t *testing.T) {
 }
 
 func TestInstrument_ObservesDuration(t *testing.T) {
+	now := time.Unix(1000, 0)
+	swap(t, &metrics.Now, func() time.Time { return now })
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /slow/", func(w http.ResponseWriter, r *http.Request) { time.Sleep(60 * time.Millisecond) })
+	mux.HandleFunc("GET /slow/", func(w http.ResponseWriter, r *http.Request) { now = now.Add(60 * time.Millisecond) })
 	serveRequest(instrument(mux), http.MethodGet, "/slow/")
 	for _, m := range metricstest.Gather(t)[httpFamily].GetMetric() {
 		for _, l := range m.GetLabel() {
 			if l.GetName() == "uri" && l.GetValue() == "/slow/" {
-				if sum := m.GetHistogram().GetSampleSum(); sum < 0.05 {
-					t.Errorf("duration sum = %v, want >= 0.05s", sum)
+				if sum := m.GetHistogram().GetSampleSum(); sum < 0.0599 || sum > 0.0601 {
+					t.Errorf("duration sum = %v, want 0.06s", sum)
 				}
 				return
 			}
@@ -361,42 +363,49 @@ func TestInstrument_RequestGoroutinePanicThroughTheRealHandler(t *testing.T) {
 }
 func TestUnexpected_FlightPanicWithSeveralWaitersIsCountedOnce(t *testing.T) {
 	logs := captureLogs(t)
+	newInstrumentedServer(t, &mockStore{})
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
-	prev := imageThumbnailFunc
-	imageThumbnailFunc = func([]byte, int, int, string, string, string, string) ([]byte, error) {
+	work := func(runner) (cache.Entry, error) {
 		calls.Add(1)
 		close(entered)
 		<-release
 		panic("flight exploded")
 	}
-	t.Cleanup(func() { imageThumbnailFunc = prev })
-	h := newInstrumentedServer(t, &mockStore{blob: []byte("src")})
+	l := newLimits(0)
+	c := cache.New(8 << 20)
 
 	const waiters = 4
+	const op = "getImagePreview"
 	const call = "GET " + imagePreviewTemplate
 	u0 := unexpectedCount(t, "rest", call, "string")
 	shared0 := cacheRequestCount(t, "image", "preview", "shared")
-	codes := make(chan int, waiters)
+	var f *flight
 	for i := 0; i < waiters; i++ {
-		go func() { codes <- serveRequest(h, http.MethodGet, imageURL(77)).Code }()
-		if i == 0 {
+		fl, _, cached := l.join(context.Background(), c, op, "k", work)
+		if cached {
+			t.Fatal("unexpected cache hit")
+		}
+		if f == nil {
+			f = fl
 			<-entered
+		} else if fl != f {
+			t.Fatal("waiter did not join the running flight")
 		}
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for cacheRequestCount(t, "image", "preview", "shared") < shared0+waiters-1 {
-		if time.Now().After(deadline) {
-			t.Fatal("the waiters never joined the flight")
-		}
-		time.Sleep(time.Millisecond)
+	if got := cacheRequestCount(t, "image", "preview", "shared"); got != shared0+waiters-1 {
+		t.Errorf("shared count = %v, want %v", got, shared0+waiters-1)
 	}
 	close(release)
-	for i := 0; i < waiters; i++ {
-		if code := <-codes; code != 500 {
-			t.Errorf("waiter status = %d, want 500", code)
-		}
+	select {
+	case <-f.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the flight never finished")
+	}
+	var he huma.StatusError
+	if !errors.As(f.err, &he) || he.GetStatus() != 500 {
+		t.Errorf("flight error = %v, want a 500", f.err)
 	}
 	if calls.Load() != 1 {
 		t.Errorf("render ran %d times, want 1", calls.Load())

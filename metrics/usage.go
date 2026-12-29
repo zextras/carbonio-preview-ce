@@ -56,7 +56,12 @@ type usageGauge struct {
 }
 
 type UsageEngine struct {
-	done chan struct{}
+	done  chan struct{}
+	first chan struct{}
+}
+
+func (e *UsageEngine) FirstRefresh() <-chan struct{} {
+	return e.first
 }
 
 func (e *UsageEngine) Wait() {
@@ -92,16 +97,17 @@ func startUsage(ctx context.Context, interval time.Duration, src UsageSource, cl
 		usageErrors.WithLabelValues(g.name)
 		usageLastSuccess.WithLabelValues(g.name).Set(0)
 	}
-	e := &UsageEngine{done: make(chan struct{})}
+	e := &UsageEngine{done: make(chan struct{}), first: make(chan struct{})}
 	go func() {
 		defer close(e.done)
-		runUsage(ctx, interval, gauges, clock)
+		runUsage(ctx, interval, gauges, clock, e.first)
 	}()
 	return e
 }
 
-func runUsage(ctx context.Context, interval time.Duration, gauges []*usageGauge, clock usageClock) {
+func runUsage(ctx context.Context, interval time.Duration, gauges []*usageGauge, clock usageClock, first chan<- struct{}) {
 	refresh(ctx, gauges, clock, true)
+	close(first)
 	lastFull := clock.now()
 	retry := min(usageFirstRetry, interval)
 	for {

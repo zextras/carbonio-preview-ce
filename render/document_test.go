@@ -497,7 +497,12 @@ func TestDocsEditorMetrics_ClientErrorIsError(t *testing.T) {
 
 func TestDocsEditorMetrics_AbandonedConversionIsNotRecordedButAStallIs(t *testing.T) {
 	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
 		select {
 		case <-release:
 		case <-r.Context().Done():
@@ -511,7 +516,14 @@ func TestDocsEditorMetrics_AbandonedConversionIsNotRecordedButAStallIs(t *testin
 	}
 	before := total()
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(50*time.Millisecond, cancel)
+	go func() {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Error("the request never reached the server")
+		}
+		cancel()
+	}()
 	if _, err := CollaboraConvert(ctx, []byte("x"), "", srv.URL+"/pdf", 5*time.Second); err == nil {
 		t.Fatal("want an error")
 	}
@@ -519,7 +531,7 @@ func TestDocsEditorMetrics_AbandonedConversionIsNotRecordedButAStallIs(t *testin
 		t.Errorf("an abandoned conversion was recorded: %v -> %v", before, got)
 	}
 
-	if _, err := CollaboraConvert(context.Background(), []byte("x"), "", srv.URL+"/pdf", 100*time.Millisecond); err == nil {
+	if _, err := CollaboraConvert(context.Background(), []byte("x"), "", srv.URL+"/pdf", time.Nanosecond); err == nil {
 		t.Fatal("want an inactivity error")
 	}
 	if got := total(); got != before+1 {

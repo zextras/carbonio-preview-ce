@@ -114,7 +114,7 @@ func routeTemplate(r *http.Request, status int) string {
 
 func instrument(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
+		start := metrics.Now()
 		rec := &statusRecorder{ResponseWriter: w}
 		defer func() {
 			p := recover()
@@ -135,7 +135,7 @@ func instrument(next http.Handler) http.Handler {
 					status = http.StatusInternalServerError
 				}
 			}
-			metrics.ObserveHTTP(r.Method, routeTemplate(r, status), status, time.Since(start))
+			metrics.ObserveHTTP(r.Method, routeTemplate(r, status), status, metrics.Now().Sub(start))
 			if p != nil {
 				panic(p)
 			}

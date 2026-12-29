@@ -729,21 +729,38 @@ func TestDependencyMetrics_NoAnswerIsError(t *testing.T) {
 	}
 }
 
-func blockingServer(t *testing.T) *httptest.Server {
+func blockingServer(t *testing.T) (*httptest.Server, <-chan struct{}) {
 	t.Helper()
 	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
 		select {
 		case <-release:
 		case <-r.Context().Done():
 		}
 	}))
 	t.Cleanup(func() { close(release); srv.Close() })
-	return srv
+	return srv, arrived
+}
+
+func cancelOnArrival(t *testing.T, arrived <-chan struct{}, cancel func()) {
+	t.Helper()
+	go func() {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Error("the request never reached the server")
+		}
+		cancel()
+	}()
 }
 
 func TestDependencyMetrics_AbandonedCallsAreNotRecorded(t *testing.T) {
-	srv := blockingServer(t)
+	srv, arrived := blockingServer(t)
 	c := newTestClient(srv.URL)
 	calls := map[string]func(ctx context.Context) error{
 		"download": func(ctx context.Context) error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err },
@@ -762,7 +779,7 @@ func TestDependencyMetrics_AbandonedCallsAreNotRecorded(t *testing.T) {
 			op := map[string]string{"download": "download", "stream": "download", "upload": "upload", "delete": "delete"}[name]
 			before := dependencyCount(t, op, "failure") + dependencyCount(t, op, "success")
 			ctx, cancel := context.WithCancel(context.Background())
-			time.AfterFunc(50*time.Millisecond, cancel)
+			cancelOnArrival(t, arrived, cancel)
 			if err := call(ctx); err == nil {
 				t.Fatal("want an error")
 			}
@@ -774,8 +791,8 @@ func TestDependencyMetrics_AbandonedCallsAreNotRecorded(t *testing.T) {
 }
 
 func TestDependencyMetrics_InactivityStallStillCountsAsError(t *testing.T) {
-	srv := blockingServer(t)
-	c := NewDirectClient(srv.URL, "download", "upload", "delete", 100*time.Millisecond)
+	srv, _ := blockingServer(t)
+	c := NewDirectClient(srv.URL, "download", "upload", "delete", time.Nanosecond)
 	before := dependencyCount(t, "download", "failure")
 	if _, err := c.RetrieveData(context.Background(), "n", 1, "files", ""); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable", err)
@@ -786,11 +803,11 @@ func TestDependencyMetrics_InactivityStallStillCountsAsError(t *testing.T) {
 }
 
 func TestDependencyMetrics_StreamingCancelledWithACauseStillCountsAsError(t *testing.T) {
-	srv := blockingServer(t)
+	srv, arrived := blockingServer(t)
 	c := newTestClient(srv.URL)
 	before := dependencyCount(t, "download", "failure")
 	ctx, cancel := context.WithCancelCause(context.Background())
-	time.AfterFunc(50*time.Millisecond, func() { cancel(errors.New("watchdog")) })
+	cancelOnArrival(t, arrived, func() { cancel(errors.New("watchdog")) })
 	if _, err := c.RetrieveDataStreaming(ctx, "n", 1, "files", ""); err == nil {
 		t.Fatal("want an error")
 	}
