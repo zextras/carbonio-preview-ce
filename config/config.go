@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"runtime"
 	"strconv"
+	"time"
 )
 
 // Config holds every configuration value consumed by the service.
@@ -127,6 +128,8 @@ type Config struct {
 	VideoSweepIntervalSeconds int
 	VideoStaleTTLSeconds      int
 	VideoMaxAttempts          int
+
+	MetricsUsageRefreshInterval time.Duration
 }
 
 // Hardcoded endpoint-path constants. These values were formerly stored in Consul
@@ -215,6 +218,11 @@ func Load() error {
 	c.DocumentConversionIP = netStr(r, "carbonio.docs-editor.host")
 	c.DocumentConversionPort = netStr(r, "carbonio.docs-editor.port")
 	c.DocumentConversionProtocol = netStr(r, "carbonio.docs-editor.protocol")
+	var durErr error
+	c.MetricsUsageRefreshInterval, durErr = netDuration(r, "carbonio.metrics.usage.refresh-interval", time.Second)
+	if durErr != nil {
+		return durErr
+	}
 
 	// ── Application layer ──────────────────────────────────────────────────────
 	var parseErr error
@@ -374,6 +382,17 @@ func Load() error {
 func netStr(r Resolved, key string) string {
 	v, _ := r.Networking.Get(key)
 	return v
+}
+
+// netDuration reads a networking-layer Go duration of at least the given floor. The registry
+// default is the only default: an empty value is an error here.
+func netDuration(r Resolved, key string, least time.Duration) (time.Duration, error) {
+	raw := netStr(r, key)
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < least {
+		return 0, fmt.Errorf("config: key %q has invalid value %q: must be a Go duration of at least %s, such as 1h, 30m or 90s", key, raw, least)
+	}
+	return d, nil
 }
 
 // appBool reads an application-layer boolean key ("true"/"false").

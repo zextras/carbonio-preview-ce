@@ -62,10 +62,11 @@ type item struct {
 // Cache is a sampled decay-LFU byte-budgeted cache. The zero value is not
 // usable; build one with New.
 type Cache struct {
-	mu     sync.Mutex
-	m      map[string]*item
-	used   int64 // sum of len(body) over all items
-	budget int64 // byte budget (cache-max-mb × 1024×1024)
+	mu      sync.Mutex
+	m       map[string]*item
+	used    int64 // sum of len(body) over all items
+	budget  int64 // byte budget (cache-max-mb × 1024×1024)
+	evicted int64
 }
 
 // New builds a Cache with the given byte budget. A budget <= 0 disables caching:
@@ -182,7 +183,19 @@ func (c *Cache) evictOne(now int64) {
 	if victim != nil {
 		c.used -= int64(len(victim.body))
 		delete(c.m, victimKey)
+		c.evicted++
 	}
+}
+
+// Stats returns the number of entries, the bytes held by their bodies, the byte
+// budget and the entries evicted so far. Safe on a nil *Cache (all zeros).
+func (c *Cache) Stats() (entries, bytes, budget, evictions int64) {
+	if c == nil {
+		return 0, 0, 0, 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int64(len(c.m)), c.used, c.budget, c.evicted
 }
 
 // --- test-only accessors (unexported; used by cache_test.go) ---

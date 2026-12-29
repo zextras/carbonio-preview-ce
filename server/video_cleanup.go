@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zextras/carbonio-preview-ce/v4/db"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
 )
 
@@ -40,6 +41,7 @@ func (w *VideoWorker) cleanupOnce(ctx context.Context) bool {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("VideoWorker: cleanup panicked", "panic", r, "stack", string(debug.Stack()))
+			metrics.RecordUnexpected("job", "video_cleanup", r)
 		}
 	}()
 	store := w.db()

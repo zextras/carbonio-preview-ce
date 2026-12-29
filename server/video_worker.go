@@ -41,6 +41,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zextras/carbonio-preview-ce/v4/db"
+	"github.com/zextras/carbonio-preview-ce/v4/metrics"
 	"github.com/zextras/carbonio-preview-ce/v4/storage"
 	"github.com/zextras/carbonio-preview-ce/v4/video"
 )
@@ -66,6 +67,18 @@ var readIdleTimeout = 60 * time.Second
 // This is a package variable so tests can override it without config/KV knobs.
 var heartbeatInterval = 60 * time.Second
 
+type idleTimer interface {
+	Reset(time.Duration) bool
+	Stop() bool
+}
+
+var newIdleTimer = func(d time.Duration, f func()) idleTimer { return time.AfterFunc(d, f) }
+
+var newHeartbeatTicker = func(d time.Duration) (<-chan time.Time, func()) {
+	tk := time.NewTicker(d)
+	return tk.C, tk.Stop
+}
+
 // extractCeiling is the maximum time allowed for the POST-DOWNLOAD local stages
 // (codec probe + first-frame extract).  These stages operate on a LOCAL
 // temp file: decoding a single frame is file-size- and network-independent and
@@ -80,17 +93,20 @@ var heartbeatInterval = 60 * time.Second
 // This is a package variable so tests can override it without config/KV knobs.
 var extractCeiling = 120 * time.Second
 
+// errDownloadStalled is the cancel cause of a stalled download, so the storage timer counts it as an error and not as an abandoned call.
+var errDownloadStalled = errors.New("source download stalled")
+
 // idleReadCloser wraps a ReadCloser and resets a timer on every successful
 // read.  The timer is armed by the caller before the response wait and fires
 // dlCancel when no bytes arrive for readIdleTimeout.
 // Call Close to stop the timer and release resources.
 type idleReadCloser struct {
 	rc      io.ReadCloser
-	timer   *time.Timer
+	timer   idleTimer
 	timeout time.Duration
 }
 
-func newIdleReadCloser(rc io.ReadCloser, timeout time.Duration, timer *time.Timer) *idleReadCloser {
+func newIdleReadCloser(rc io.ReadCloser, timeout time.Duration, timer idleTimer) *idleReadCloser {
 	timer.Reset(timeout)
 	return &idleReadCloser{rc: rc, timer: timer, timeout: timeout}
 }
@@ -292,6 +308,7 @@ func (w *VideoWorker) tick(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("VideoWorker: tick panicked", "panic", r, "stack", string(debug.Stack()))
+			metrics.RecordUnexpected("job", "video_sweep", r)
 		}
 	}()
 
@@ -476,6 +493,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 			slog.Error("VideoWorker: attempt panicked",
 				"file_id", row.FileID, "version", row.Version, "panic", r,
 				"stack", string(debug.Stack()))
+			metrics.RecordUnexpected("job", "video_job", r)
 			if w.db() != nil {
 				w.releaseRow(ctx, row)
 			}
@@ -504,17 +522,20 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	// legitimately-slow-but-progressing download, or a job waiting for an ffmpeg
 	// slot, as stale.  Frequency is network-speed-independent: it fires on
 	// wall-clock time, not on bytes transferred.
-	dlCtx, dlCancel := context.WithCancel(ctx)
-	idleTimer := time.AfterFunc(readIdleTimeout, dlCancel)
+	dlCtx, dlCancelCause := context.WithCancelCause(ctx)
+	dlCancel := func() { dlCancelCause(nil) }
+	idleTimer := newIdleTimer(readIdleTimeout, func() { dlCancelCause(errDownloadStalled) })
 	rc, err := w.deps.Store.RetrieveDataStreaming(dlCtx, row.FileID, row.Version, row.ServiceType, row.OwnerID)
 	if err != nil {
 		idleTimer.Stop()
 		dlCancel()
 		if ctx.Err() != nil {
+			metrics.VideoJob(metrics.VideoInterrupted)
 			w.releaseRow(ctx, row)
 			return
 		}
 		if isStorageNotFound(err) {
+			metrics.VideoJob(metrics.VideoSourceMissing)
 			slog.Warn("VideoWorker: source blob not found, marking FAILED",
 				"file_id", row.FileID, "version", row.Version)
 			notFoundCtx, cancelNotFound := dbCtx(ctx)
@@ -524,6 +545,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 			}
 			return
 		}
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, err)
 		return
 	}
@@ -533,6 +555,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 		rc.Close()
 		idleTimer.Stop()
 		dlCancel()
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, err)
 		return
 	}
@@ -546,11 +569,11 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	stopHB := sync.OnceFunc(func() { close(hbStop) })
 	defer stopHB()
 	go func() {
-		ticker := time.NewTicker(heartbeatInterval)
-		defer ticker.Stop()
+		ticks, stopTicker := newHeartbeatTicker(heartbeatInterval)
+		defer stopTicker()
 		for {
 			select {
-			case <-ticker.C:
+			case <-ticks:
 				if herr := w.db().Heartbeat(ctx, row.FileID, row.Version, w.instanceID); herr != nil {
 					slog.Warn("VideoWorker: download heartbeat failed (non-fatal)", "err", herr,
 						"file_id", row.FileID, "version", row.Version)
@@ -588,11 +611,13 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	tmp.Close()
 	if copyErr != nil {
 		if ctx.Err() != nil {
+			metrics.VideoJob(metrics.VideoInterrupted)
 			w.releaseRow(ctx, row)
 			return
 		}
 		slog.Warn("VideoWorker: download failed (possibly stalled idle watchdog)",
 			"file_id", row.FileID, "version", row.Version, "err", copyErr)
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, copyErr)
 		return
 	}
@@ -609,6 +634,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	// extractCeiling is intentionally NOT applied to the download phase above
 	// nor to the wait for the ffmpeg slot.
 	if serr := w.acquireSem(ctx); serr != nil {
+		metrics.VideoJob(metrics.VideoInterrupted)
 		stopHB()
 		slog.Debug("VideoWorker: context ended while waiting for an ffmpeg slot, releasing without attempt increment",
 			"file_id", row.FileID, "version", row.Version)
@@ -618,6 +644,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	stopHB()
 	res := w.runFFmpeg(ctx, row, tmpName)
 	if ctx.Err() != nil {
+		metrics.VideoJob(metrics.VideoInterrupted)
 		w.releaseRow(ctx, row)
 		return
 	}
@@ -625,6 +652,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	defer stateCancel()
 
 	if res.probeErr != nil {
+		metrics.VideoJob(metrics.VideoRenderError)
 		slog.Warn("VideoWorker: codec probe failed, releasing with attempt increment",
 			"file_id", row.FileID, "version", row.Version, "err", res.probeErr)
 		w.releaseOrFail(ctx, row, fmt.Errorf("codec probe failed: %w", res.probeErr))
@@ -645,10 +673,12 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 		if merr := w.db().MarkUnsupported(stateCtx, row.FileID, row.Version, w.instanceID); merr != nil {
 			slog.Warn("VideoWorker: MarkUnsupported failed", "err", merr)
 		}
+		metrics.VideoJob(metrics.VideoUnsupported)
 		return
 	}
 
 	if res.extractErr != nil {
+		metrics.VideoJob(metrics.VideoRenderError)
 		if errors.Is(res.extractErr, video.ErrExtractFailed) || errors.Is(res.extractErr, video.ErrExtractTimeout) {
 			slog.Warn("VideoWorker: frame extraction failed for supported codec, releasing with attempt increment",
 				"file_id", row.FileID, "version", row.Version, "codec", codec, "err", res.extractErr)
@@ -661,16 +691,20 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	// --- Step 5: Store the frame (connectivity failure drops the row) ---
 	if _, err = storeFrame(ctx, w.deps.Store, jpgBytes, row.Version, row.ServiceType, row.OwnerID, previewID); err != nil {
 		if ctx.Err() != nil {
+			metrics.VideoJob(metrics.VideoInterrupted)
 			w.releaseRow(ctx, row)
 			return
 		}
+		metrics.VideoJob(metrics.VideoConnectivityError)
 		w.dropRow(ctx, row, err)
 		return
 	}
 
 	readyCtx, readyCancel := dbCtx(ctx)
 	defer readyCancel()
-	if merr := w.db().MarkReady(readyCtx, row.FileID, row.Version, w.instanceID, previewID); merr != nil {
+	merr := w.db().MarkReady(readyCtx, row.FileID, row.Version, w.instanceID, previewID)
+	metrics.VideoJob(metrics.VideoReady)
+	if merr != nil {
 		slog.Warn("VideoWorker: MarkReady failed", "file_id", row.FileID, "version", row.Version, "err", merr)
 	} else {
 		slog.Info("VideoWorker: frame generated", "file_id", row.FileID, "version", row.Version, "preview_id", previewID, "codec", codec)
@@ -697,7 +731,11 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 		slog.Debug("VideoWorker: using stored codec (skip re-probe)",
 			"file_id", row.FileID, "version", row.Version, "codec", res.codec)
 	} else {
+		start := metrics.Now()
 		codec, err := videoDetectCodecFromFileFunc(extractCtx, tmpName)
+		if ctx.Err() == nil {
+			metrics.ObserveFFmpeg(metrics.StepProbe, start, err == nil)
+		}
 		if err != nil {
 			res.probeErr = err
 			return res
@@ -707,7 +745,11 @@ func (w *VideoWorker) runFFmpeg(ctx context.Context, row db.VideoPreview, tmpNam
 	if !isSupportedVideoCodec(res.codec) {
 		return res
 	}
+	start := metrics.Now()
 	res.jpg, res.extractErr = videoFirstFrameFromFileFunc(extractCtx, tmpName)
+	if ctx.Err() == nil {
+		metrics.ObserveFFmpeg(metrics.StepExtract, start, res.extractErr == nil)
+	}
 	return res
 }
 
@@ -755,14 +797,18 @@ func (w *VideoWorker) acquireSem(ctx context.Context) error {
 	}
 	w.slotWaiters.Add(1)
 	defer w.slotWaiters.Add(-1)
+	start := metrics.Now()
 	select {
 	case w.deps.VideoSem <- struct{}{}:
 		if err := ctx.Err(); err != nil {
 			<-w.deps.VideoSem
+			metrics.ObserveSlotWait(metrics.PoolVideo, start, false)
 			return err
 		}
+		metrics.ObserveSlotWait(metrics.PoolVideo, start, true)
 		return nil
 	case <-ctx.Done():
+		metrics.ObserveSlotWait(metrics.PoolVideo, start, false)
 		return ctx.Err()
 	}
 }

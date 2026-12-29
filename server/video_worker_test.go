@@ -42,70 +42,117 @@ import (
 // body (simulating a stalled connection). The server flushes the header so
 // the client's Do() call returns quickly, but the body read hangs.
 // Close is t.Cleanup-registered automatically.
-func newBlockingStorageServer(t *testing.T) *httptest.Server {
+func newBlockingStorageServer(t *testing.T) (*httptest.Server, <-chan struct{}) {
 	t.Helper()
+	arrived := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
 		// Block until the client disconnects (context cancelled).
 		<-r.Context().Done()
 	}))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, arrived
 }
 
-// slowStreamReader delivers bytes from a string in small chunks with a
-// configurable delay between chunks, but never silences for the full
-// idleReadCloser timeout.
-type slowStreamReader struct {
+type fakeIdleTimer struct {
+	mu     sync.Mutex
+	f      func()
+	resets int
+}
+
+func (f *fakeIdleTimer) Reset(time.Duration) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resets++
+	return true
+}
+
+func (f *fakeIdleTimer) Stop() bool { return true }
+
+func (f *fakeIdleTimer) fire() { f.f() }
+
+func (f *fakeIdleTimer) resetCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.resets
+}
+
+func installFakeIdleTimer(t *testing.T) *fakeIdleTimer {
+	t.Helper()
+	ft := &fakeIdleTimer{}
+	swap(t, &newIdleTimer, func(_ time.Duration, f func()) idleTimer { ft.f = f; return ft })
+	return ft
+}
+
+func installManualHeartbeat(t *testing.T) chan time.Time {
+	t.Helper()
+	ticks := make(chan time.Time)
+	swap(t, &newHeartbeatTicker, func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} })
+	return ticks
+}
+
+func sendTick(t *testing.T, ticks chan<- time.Time) {
+	t.Helper()
+	select {
+	case ticks <- time.Now():
+	case <-time.After(slotWatchdog):
+		t.Fatal("the heartbeat loop did not take the tick")
+	}
+}
+
+// chunkReader delivers data in small chunks; with a gate it blocks before the
+// second chunk until the gate is closed.
+type chunkReader struct {
 	data    []byte
 	pos     int
 	chunkSz int
-	delay   time.Duration
+	gate    <-chan struct{}
+	reads   int
 	mu      sync.Mutex
 	once    sync.Once
 	doneCh  chan struct{}
 }
 
-func newSlowStreamReader(data string, chunkSz int, delay time.Duration) *slowStreamReader {
-	return &slowStreamReader{
-		data:    []byte(data),
-		chunkSz: chunkSz,
-		delay:   delay,
-		doneCh:  make(chan struct{}),
-	}
+func newChunkReader(data string, chunkSz int, gate <-chan struct{}) *chunkReader {
+	return &chunkReader{data: []byte(data), chunkSz: chunkSz, gate: gate, doneCh: make(chan struct{})}
 }
 
-func (s *slowStreamReader) Read(p []byte) (int, error) {
+func (s *chunkReader) Read(p []byte) (int, error) {
 	s.mu.Lock()
 	pos := s.pos
-	data := s.data
+	s.reads++
+	second := s.reads == 2
 	s.mu.Unlock()
 
-	if pos >= len(data) {
+	if pos >= len(s.data) {
 		return 0, io.EOF
 	}
-	// Simulate inter-chunk delay.
-	select {
-	case <-time.After(s.delay):
-	case <-s.doneCh:
-		return 0, io.EOF
+	if second && s.gate != nil {
+		select {
+		case <-s.gate:
+		case <-s.doneCh:
+			return 0, io.EOF
+		}
 	}
-
 	end := pos + s.chunkSz
-	if end > len(data) {
-		end = len(data)
+	if end > len(s.data) {
+		end = len(s.data)
 	}
-	n := copy(p, data[pos:end])
+	n := copy(p, s.data[pos:end])
 	s.mu.Lock()
 	s.pos += n
 	s.mu.Unlock()
 	return n, nil
 }
 
-func (s *slowStreamReader) Close() error {
+func (s *chunkReader) Close() error {
 	s.once.Do(func() { close(s.doneCh) })
 	return nil
 }
@@ -167,15 +214,12 @@ func makeWorkerWithSem(dbStore *db.Store, store storage.Client, maxAttempts int)
 
 // TestWorker_StalledDownload_WatchdogDropsRow verifies:
 //   - A real HTTP server sends headers immediately but then blocks writing the body.
-//   - The idle-read watchdog fires after readIdleTimeout, calling dlCancel().
+//   - The idle-read watchdog fires, calling dlCancel().
 //   - dlCancel() propagates through http.NewRequestWithContext → transport aborts
 //     the body read → io.Copy returns a context error.
 //   - attempt() treats the copy error as a connectivity failure (dropRow).
 func TestWorker_StalledDownload_WatchdogDropsRow(t *testing.T) {
-	// Use a tiny idle timeout so the test runs in ms, not seconds.
-	orig := readIdleTimeout
-	readIdleTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { readIdleTimeout = orig })
+	ft := installFakeIdleTimer(t)
 
 	dbStore := startVideoPostgres(t)
 	ctx := context.Background()
@@ -185,7 +229,7 @@ func TestWorker_StalledDownload_WatchdogDropsRow(t *testing.T) {
 
 	// A real HTTP server that blocks body writes → when dlCtx is cancelled the
 	// net/http transport unblocks the body read and returns a context error.
-	stallSrv := newBlockingStorageServer(t)
+	stallSrv, arrived := newBlockingStorageServer(t)
 
 	// Wire up a real DirectClient pointed at the stalling server.
 	store := storage.NewDirectClient(stallSrv.URL, "download", "upload", "delete", 5*time.Second)
@@ -221,12 +265,16 @@ func TestWorker_StalledDownload_WatchdogDropsRow(t *testing.T) {
 		w.attempt(ctx, *row)
 	}()
 
-	// attempt() should complete within 1s (watchdog fires at 50ms, HTTP unblocks quickly).
+	select {
+	case <-arrived:
+	case <-time.After(slotWatchdog):
+		t.Fatal("the download request never reached the storage")
+	}
+	ft.fire()
 	select {
 	case <-done:
-		// Good — attempt returned.
-	case <-time.After(1 * time.Second):
-		t.Fatal("attempt() did not return within 1s after watchdog should have fired")
+	case <-time.After(slotWatchdog):
+		t.Fatal("attempt() did not return after the watchdog fired")
 	}
 
 	after, ferr := dbStore.Find(ctx, fileID, version)
@@ -243,16 +291,10 @@ func TestWorker_StalledDownload_WatchdogDropsRow(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestWorker_FlowingDownload_NotCancelled verifies that a download which
-// delivers bytes slowly (inter-chunk delay < readIdleTimeout) is not cancelled
-// even when total download time exceeds readIdleTimeout.
+// delivers bytes in many chunks is not cancelled: every chunk resets the
+// watchdog, which never fires.
 func TestWorker_FlowingDownload_NotCancelled(t *testing.T) {
-	// idle timeout = 100ms; chunk delay = 30ms → never idles for the full 100ms.
-	const idleTO = 100 * time.Millisecond
-	const chunkDelay = 30 * time.Millisecond
-
-	orig := readIdleTimeout
-	readIdleTimeout = idleTO
-	t.Cleanup(func() { readIdleTimeout = orig })
+	ft := installFakeIdleTimer(t)
 
 	// Stub probe and extract so attempt() reaches MarkReady.
 	origProbe := videoDetectCodecFromFileFunc
@@ -273,10 +315,7 @@ func TestWorker_FlowingDownload_NotCancelled(t *testing.T) {
 	fileID := videoUID(t, "flow")
 	const version = 1
 
-	// Slow reader: delivers 5 bytes every chunkDelay ms; total data = 50 bytes.
-	// Total download time ≈ 10 * chunkDelay = 300ms > idleTO (100ms), yet never
-	// idle for a full 100ms — so the watchdog must NOT fire.
-	slowRC := newSlowStreamReader(strings.Repeat("X", 50), 5, chunkDelay)
+	slowRC := newChunkReader(strings.Repeat("X", 50), 5, nil)
 	store := &controllableStore{
 		readers: []io.ReadCloser{slowRC},
 		storeOK: true,
@@ -301,12 +340,13 @@ func TestWorker_FlowingDownload_NotCancelled(t *testing.T) {
 		w.attempt(ctx, *row)
 	}()
 
-	// Generous timeout: probe/extract stubs are instant; the slow reader takes
-	// ~300ms; leave 2s overhead for CI.
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("attempt() timed out — possible watchdog mis-fire")
+	case <-time.After(slotWatchdog):
+		t.Fatal("attempt() timed out")
+	}
+	if ft.resetCount() < 10 {
+		t.Errorf("watchdog reset %d times, want one per chunk", ft.resetCount())
 	}
 
 	// Row must be READY.
@@ -384,10 +424,6 @@ func TestWorker_LiveSet_KeyInsertAndDelete(t *testing.T) {
 // (simulating an already-running goroutine).  Call tick.  Verify that no attempt
 // goroutine is fired (liveCount stays 1) and the row stays GENERATING.
 func TestWorker_LiveSet_StaleSkipWithDB(t *testing.T) {
-	orig := readIdleTimeout
-	readIdleTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { readIdleTimeout = orig })
-
 	dbStore := startVideoPostgres(t)
 	ctx := context.Background()
 
@@ -416,11 +452,7 @@ func TestWorker_LiveSet_StaleSkipWithDB(t *testing.T) {
 		t.Fatalf("Claim: err=%v ok=%v", err, ok)
 	}
 
-	// Manually set claimed_at far in the past so ReclaimStale considers it stale.
-	// Do this by sleeping > staleTTL (1s). In a CI-speed test, force the row
-	// to appear stale by temporarily reducing staleTTL further.
-	w.staleTTL = 1 * time.Millisecond
-	time.Sleep(5 * time.Millisecond) // ensure claimed_at is old enough
+	w.staleTTL = -time.Second
 
 	// Inject the key into live — simulating the goroutine is still running.
 	key := liveKey(fileID, version)
@@ -453,40 +485,22 @@ func TestWorker_LiveSet_StaleSkipWithDB(t *testing.T) {
 // Test 4: Heartbeat keeps a long download alive (claimed_at is refreshed)
 // ---------------------------------------------------------------------------
 
-// TestWorker_HeartbeatKeepsLongDownloadAlive verifies that a download which
-// streams slowly but continuously calls db.Heartbeat before staleTTL is
-// reached, so that ReclaimStale never reclaims a progressing download.
+// TestWorker_HeartbeatKeepsLongDownloadAlive verifies that a download in
+// progress calls db.Heartbeat on every heartbeat tick, so claimed_at keeps
+// advancing and ReclaimStale never reclaims a progressing download.
 //
-// Strategy:
-//   - Set staleTTL to 200ms (tiny, so ReclaimStale would fire quickly).
-//   - Set heartbeatInterval to 50ms (fires multiple times during download).
-//   - Set readIdleTimeout large so the watchdog does NOT fire.
-//   - Use a slow-stream reader that delivers bytes for ~300ms total.
-//   - After attempt() completes successfully, assert:
-//     (a) Heartbeat was called at least once (claimed_at updated during download).
-//     (b) Row ends up READY (not reclaimed / not FAILED).
+// The heartbeat ticker is driven by hand and the source reader is gated after
+// its first chunk, so the heartbeats happen while the download is in flight.
 func TestWorker_HeartbeatKeepsLongDownloadAlive(t *testing.T) {
-	// Override package vars for this test.
-	origIdle := readIdleTimeout
-	readIdleTimeout = 2 * time.Second // large — watchdog must NOT fire
-	t.Cleanup(func() { readIdleTimeout = origIdle })
+	installFakeIdleTimer(t)
+	ticks := installManualHeartbeat(t)
 
-	origHB := heartbeatInterval
-	heartbeatInterval = 50 * time.Millisecond // fast heartbeat
-	t.Cleanup(func() { heartbeatInterval = origHB })
-
-	// Stub probe and extract so attempt() reaches MarkReady.
-	origProbe := videoDetectCodecFromFileFunc
-	videoDetectCodecFromFileFunc = func(_ context.Context, _ string) (string, error) {
+	swap(t, &videoDetectCodecFromFileFunc, func(_ context.Context, _ string) (string, error) {
 		return "h264", nil
-	}
-	t.Cleanup(func() { videoDetectCodecFromFileFunc = origProbe })
-
-	origExtract := videoFirstFrameFromFileFunc
-	videoFirstFrameFromFileFunc = func(_ context.Context, _ string) ([]byte, error) {
+	})
+	swap(t, &videoFirstFrameFromFileFunc, func(_ context.Context, _ string) ([]byte, error) {
 		return tinyJPEG(t), nil
-	}
-	t.Cleanup(func() { videoFirstFrameFromFileFunc = origExtract })
+	})
 
 	dbStore := startVideoPostgres(t)
 	ctx := context.Background()
@@ -494,11 +508,8 @@ func TestWorker_HeartbeatKeepsLongDownloadAlive(t *testing.T) {
 	fileID := videoUID(t, "hb_alive")
 	const version = 1
 
-	// Slow reader: delivers 5 bytes every 30ms for ~300ms total.
-	// heartbeatInterval = 50ms → at least 3 heartbeats during the download.
-	// staleTTL = 200ms < total download time → without heartbeat, ReclaimStale
-	// would fire and reclaim the row, but the heartbeat prevents this.
-	slowRC := newSlowStreamReader(strings.Repeat("X", 50), 5, 30*time.Millisecond)
+	gate := make(chan struct{})
+	slowRC := newChunkReader(strings.Repeat("X", 50), 5, gate)
 	store := &controllableStore{
 		readers: []io.ReadCloser{slowRC},
 		storeOK: true,
@@ -507,7 +518,7 @@ func TestWorker_HeartbeatKeepsLongDownloadAlive(t *testing.T) {
 	sem := make(chan struct{}, 1)
 	cfg := testCfg()
 	cfg.VideoMaxAttempts = 3
-	cfg.VideoStaleTTLSeconds = 1 // 1s → tiny in absolute terms; see w.staleTTL override below
+	cfg.VideoStaleTTLSeconds = 1
 	w := NewVideoWorker(Deps{
 		Cfg:      cfg,
 		Store:    store,
@@ -515,9 +526,6 @@ func TestWorker_HeartbeatKeepsLongDownloadAlive(t *testing.T) {
 		DB:       dbStore,
 		VideoSem: sem,
 	})
-	// Override staleTTL to be smaller than the total download time but larger
-	// than heartbeatInterval, so ReclaimStale would fire without heartbeats.
-	w.staleTTL = 200 * time.Millisecond
 
 	if err := dbStore.EnqueueIfAbsent(ctx, fileID, version, "owner1", "files"); err != nil {
 		t.Fatalf("EnqueueIfAbsent: %v", err)
@@ -527,12 +535,9 @@ func TestWorker_HeartbeatKeepsLongDownloadAlive(t *testing.T) {
 		t.Fatalf("Claim: err=%v ok=%v", err, ok)
 	}
 	row, err := dbStore.Find(ctx, fileID, version)
-	if err != nil || row == nil {
+	if err != nil || row == nil || row.ClaimedAt == nil {
 		t.Fatalf("Find: %v", err)
 	}
-
-	// Record claimed_at before download starts.
-	claimedAtBefore := row.ClaimedAt
 
 	done := make(chan struct{})
 	go func() {
@@ -540,31 +545,33 @@ func TestWorker_HeartbeatKeepsLongDownloadAlive(t *testing.T) {
 		w.attempt(ctx, *row)
 	}()
 
-	// Wait for attempt to complete (slow reader takes ~300ms; give 3s overhead).
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("attempt() timed out — possible deadlock or watchdog mis-fire")
+	prev := *row.ClaimedAt
+	for i := 0; i < 3; i++ {
+		sendTick(t, ticks)
+		sendTick(t, ticks)
+		cur, ferr := dbStore.Find(ctx, fileID, version)
+		if ferr != nil || cur == nil || cur.ClaimedAt == nil {
+			t.Fatalf("Find during the download: %v", ferr)
+		}
+		if !cur.ClaimedAt.After(prev) {
+			t.Fatalf("heartbeat %d did not refresh claimed_at (%v -> %v)", i+1, prev, *cur.ClaimedAt)
+		}
+		prev = *cur.ClaimedAt
 	}
 
-	// Row must be READY — the download completed without being reclaimed.
+	close(gate)
+	select {
+	case <-done:
+	case <-time.After(slotWatchdog):
+		t.Fatal("attempt() timed out")
+	}
+
 	after, ferr := dbStore.Find(ctx, fileID, version)
 	if ferr != nil || after == nil {
 		t.Fatalf("Find after attempt: %v", ferr)
 	}
 	if after.Status != db.StatusReady {
 		t.Errorf("status: got %q, want READY (heartbeat should have kept row alive)", after.Status)
-	}
-
-	// Verify that claimed_at was refreshed at least once during the download
-	// (i.e., Heartbeat was actually called). We check the updated_at column
-	// as a proxy: it should be >= claimedAtBefore + heartbeatInterval.
-	// We cannot inspect Heartbeat call count directly (no mock), but we can
-	// verify the final updated_at timestamp advanced past the initial claimed_at.
-	if claimedAtBefore != nil && !after.UpdatedAt.After(*claimedAtBefore) {
-		t.Logf("claimedAtBefore=%v updatedAt=%v", *claimedAtBefore, after.UpdatedAt)
-		// Note: this is a weak check — UpdatedAt is also bumped by MarkReady.
-		// The primary assertion is that the row ends READY (not reclaimed/FAILED).
 	}
 }
 
@@ -577,15 +584,8 @@ func TestWorker_HeartbeatKeepsLongDownloadAlive(t *testing.T) {
 // cancels it, the attempt is released as transient (not UNSUPPORTED), and the
 // attempt is released as transient.
 func TestWorker_ExtractCeilingCancelsHungExtract(t *testing.T) {
-	// Tiny ceiling so the test completes fast.
-	origCeiling := extractCeiling
-	extractCeiling = 80 * time.Millisecond
-	t.Cleanup(func() { extractCeiling = origCeiling })
-
-	// Idle timeout large so watchdog doesn't interfere.
-	origIdle := readIdleTimeout
-	readIdleTimeout = 2 * time.Second
-	t.Cleanup(func() { readIdleTimeout = origIdle })
+	swap(t, &extractCeiling, time.Nanosecond)
+	installFakeIdleTimer(t)
 
 	// Stub probe to succeed.
 	origProbe := videoDetectCodecFromFileFunc
@@ -635,10 +635,9 @@ func TestWorker_ExtractCeilingCancelsHungExtract(t *testing.T) {
 		w.attempt(ctx, *row)
 	}()
 
-	// attempt() must return within 2s (ceiling = 80ms + overhead).
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(slotWatchdog):
 		t.Fatal("attempt() did not return after extractCeiling fired")
 	}
 
@@ -666,10 +665,6 @@ func TestWorker_ExtractCeilingCancelsHungExtract(t *testing.T) {
 //   - The row stays GENERATING (no Release → PENDING that would cause duplication).
 //   - No goroutine is launched (liveCount stays 1).
 func TestWorker_StaleSkipLiveSet_NoMarkFailedAndNoRelease(t *testing.T) {
-	orig := readIdleTimeout
-	readIdleTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { readIdleTimeout = orig })
-
 	dbStore := startVideoPostgres(t)
 	ctx := context.Background()
 
@@ -688,7 +683,7 @@ func TestWorker_StaleSkipLiveSet_NoMarkFailedAndNoRelease(t *testing.T) {
 		DB:       dbStore,
 		VideoSem: sem,
 	})
-	w.staleTTL = 1 * time.Millisecond
+	w.staleTTL = -time.Second
 
 	// Enqueue + claim (PENDING → GENERATING, attempts=0).
 	if err := dbStore.EnqueueIfAbsent(ctx, fileID, version, "owner1", "files"); err != nil {
@@ -711,9 +706,6 @@ func TestWorker_StaleSkipLiveSet_NoMarkFailedAndNoRelease(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Re-Claim (setup): err=%v ok=%v", err, ok)
 	}
-
-	// Wait for claimed_at to be old enough for ReclaimStale.
-	time.Sleep(5 * time.Millisecond)
 
 	// Inject the key into live — simulating the goroutine is still running.
 	key := liveKey(fileID, version)
@@ -750,24 +742,27 @@ func TestWorker_StaleSkipLiveSet_NoMarkFailedAndNoRelease(t *testing.T) {
 	w.mu.Unlock()
 }
 
-type headerBlockingStore struct{ controllableStore }
+type headerBlockingStore struct {
+	controllableStore
+	entered chan struct{}
+}
 
-func (*headerBlockingStore) RetrieveDataStreaming(ctx context.Context, _ string, _ int, _ string, _ string) (io.ReadCloser, error) {
+func (s *headerBlockingStore) RetrieveDataStreaming(ctx context.Context, _ string, _ int, _ string, _ string) (io.ReadCloser, error) {
+	close(s.entered)
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
 
 func TestWorker_HeaderWaitBoundedByReadIdleTimeout(t *testing.T) {
-	orig := readIdleTimeout
-	readIdleTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { readIdleTimeout = orig })
+	ft := installFakeIdleTimer(t)
 
 	dbStore := startVideoPostgres(t)
 	ctx := context.Background()
 	fileID := videoUID(t, "hdrwait")
 	const version = 1
 
-	w := makeWorkerWithSem(dbStore, &headerBlockingStore{}, 3)
+	hstore := &headerBlockingStore{entered: make(chan struct{})}
+	w := makeWorkerWithSem(dbStore, hstore, 3)
 	if err := dbStore.EnqueueIfAbsent(ctx, fileID, version, "owner1", "files"); err != nil {
 		t.Fatalf("EnqueueIfAbsent: %v", err)
 	}
@@ -785,8 +780,14 @@ func TestWorker_HeaderWaitBoundedByReadIdleTimeout(t *testing.T) {
 		w.attempt(ctx, *row)
 	}()
 	select {
+	case <-hstore.entered:
+	case <-time.After(slotWatchdog):
+		t.Fatal("the storage request never started")
+	}
+	ft.fire()
+	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(slotWatchdog):
 		t.Fatal("attempt() hung waiting for the storage response")
 	}
 

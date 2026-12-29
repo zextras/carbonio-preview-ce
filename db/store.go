@@ -630,3 +630,71 @@ func (s *Store) DeleteByFileId(ctx context.Context, fileID string, version int) 
 	}
 	return nil
 }
+
+// PoolStat returns the connection pool statistics.
+func (s *Store) PoolStat() *pgxpool.Stat {
+	return s.pool.Stat()
+}
+
+// usageStatementTimeout is the server-side limit of each usage query; the
+// caller bounds its context a little above it.
+const usageStatementTimeout = "120s"
+
+func (s *Store) readOnlyTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+		defer cancel()
+		_ = tx.Rollback(rctx)
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+usageStatementTimeout+"'"); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// CountByStatus returns the number of rows per status. Statuses without rows
+// are absent from the map.
+func (s *Store) CountByStatus(ctx context.Context) (map[string]int64, error) {
+	counts := map[string]int64{}
+	err := s.readOnlyTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT status, count(*) FROM video_preview GROUP BY status`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var status string
+			var n int64
+			if err := rows.Scan(&status, &n); err != nil {
+				return err
+			}
+			counts[status] = n
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db.CountByStatus: %w", err)
+	}
+	return counts, nil
+}
+
+// CountReadyAccessedSince returns the number of READY rows accessed at or after since.
+func (s *Store) CountReadyAccessedSince(ctx context.Context, since time.Time) (int64, error) {
+	var n int64
+	err := s.readOnlyTx(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
+			`SELECT count(*) FROM video_preview WHERE status = 'READY' AND last_accessed_at >= $1`,
+			since).Scan(&n)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("db.CountReadyAccessedSince: %w", err)
+	}
+	return n, nil
+}

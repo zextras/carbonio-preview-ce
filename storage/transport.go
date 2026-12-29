@@ -22,6 +22,13 @@ const (
 
 var errInactive = errors.New("inactivity timeout")
 
+type idleTimer interface {
+	Reset(time.Duration) bool
+	Stop() bool
+}
+
+var newIdleTimer = func(d time.Duration, f func()) idleTimer { return time.AfterFunc(d, f) }
+
 func NewTransport() *http.Transport {
 	return &http.Transport{
 		DialContext:     (&net.Dialer{Timeout: dialTimeout}).DialContext,
@@ -30,9 +37,17 @@ func NewTransport() *http.Transport {
 }
 
 // DoWithInactivity sends req and cancels it when no request or response bytes move for idle; close the returned body.
+func Abandoned(ctx context.Context) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	cause := context.Cause(ctx)
+	return errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded)
+}
+
 func DoWithInactivity(client *http.Client, req *http.Request, idle time.Duration) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(req.Context())
-	timer := time.AfterFunc(idle, func() { cancel(errInactive) })
+	timer := newIdleTimer(idle, func() { cancel(errInactive) })
 	fail := func(err error) error {
 		timer.Stop()
 		inactive := errors.Is(context.Cause(ctx), errInactive)
@@ -68,7 +83,7 @@ func DoWithInactivity(client *http.Client, req *http.Request, idle time.Duration
 
 type progressBody struct {
 	io.ReadCloser
-	timer *time.Timer
+	timer idleTimer
 	idle  time.Duration
 }
 
@@ -82,7 +97,7 @@ func (b *progressBody) Read(p []byte) (int, error) {
 
 type inactivityBody struct {
 	io.ReadCloser
-	timer  *time.Timer
+	timer  idleTimer
 	idle   time.Duration
 	ctx    context.Context
 	cancel context.CancelCauseFunc

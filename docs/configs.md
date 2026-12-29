@@ -36,6 +36,7 @@ Overridable by `/etc/carbonio/preview/config.properties`
 | `carbonio.docs-editor.host` | `127.78.0.6` | Host of the carbonio-docs-editor upstream (sidecar) |
 | `carbonio.docs-editor.port` | `20001` | Port of the carbonio-docs-editor upstream (sidecar) |
 | `carbonio.docs-editor.protocol` | `http` | Protocol of the carbonio-docs-editor upstream (sidecar): http or https |
+| `carbonio.metrics.usage.refresh-interval` | `1h` | Interval between two refreshes of the usage gauges (carbonio_usage_preview_*), which query the video-preview database. A Go duration such as 1h, 30m or 90s, at least 1s |
 | `carbonio.postgresql.host` | `127.78.0.6` | Host of the PostgreSQL upstream (sidecar) |
 | `carbonio.postgresql.port` | `20003` | Port of the PostgreSQL upstream (sidecar) |
 | `carbonio.service-discover.host` | `127.0.0.1` | Host of the local Consul agent |

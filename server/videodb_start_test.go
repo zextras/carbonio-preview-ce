@@ -76,18 +76,14 @@ func startVideoPostgresDSN(t *testing.T) string {
 		pgUser, pgPass, hostPort, pgDB)
 }
 
-// pollUntil polls cond every interval until it returns true or timeout elapses.
-// Returns false on timeout. Deterministic: no fixed sleeps beyond the poll tick.
-func pollUntil(timeout, interval time.Duration, cond func() bool) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		if cond() {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(interval)
+func waitVideoInit(t *testing.T, s *Server) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { s.videoInit.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the background video DB init never finished")
 	}
 }
 
@@ -129,9 +125,9 @@ func TestStartVideoDBAsync_EmptyDSN_NoWorkerNoGate(t *testing.T) {
 		t.Error("worker must not be started when DBDSN is empty")
 	}
 
-	// Give any stray goroutine a moment to misbehave, then confirm the gate is
-	// still not ready — proves no background retry loop was left running.
-	time.Sleep(50 * time.Millisecond)
+	// No init goroutine may have been registered: with a leaked retry loop this
+	// would never return. Then confirm the gate is still not ready.
+	waitVideoInit(t, s)
 	if s.dbGate.Ready() {
 		t.Error("gate flipped ready with no DSN — a background goroutine must have leaked")
 	}
@@ -158,11 +154,9 @@ func TestStartVideoDBAsync_ValidDSN_EnablesGateAndWorker(t *testing.T) {
 
 	s.StartVideoDBAsync(ctx, cfg)
 
-	ok := pollUntil(15*time.Second, 100*time.Millisecond, func() bool {
-		return s.dbGate.Ready()
-	})
-	if !ok {
-		t.Fatal("gate never became ready within timeout — StartVideoDBAsync did not enable the video DB")
+	waitVideoInit(t, s)
+	if !s.dbGate.Ready() {
+		t.Fatal("gate not ready after the init finished — StartVideoDBAsync did not enable the video DB")
 	}
 
 	if s.worker == nil {
@@ -227,11 +221,9 @@ func TestStartVideoDBAsync_DBReadyBeforeBuildMux_WorkerStillStarts(t *testing.T)
 
 	// Wait for the DB to actually become ready (EnableVideoDB fired) BEFORE
 	// building the mux — this is the crux of the race: enable-before-construct.
-	ok := pollUntil(15*time.Second, 100*time.Millisecond, func() bool {
-		return s.dbGate.Ready()
-	})
-	if !ok {
-		t.Fatal("gate never became ready within timeout — StartVideoDBAsync did not enable the video DB")
+	waitVideoInit(t, s)
+	if !s.dbGate.Ready() {
+		t.Fatal("gate not ready after the init finished — StartVideoDBAsync did not enable the video DB")
 	}
 
 	// ONLY NOW construct the worker, exactly like Run()/Handler() calling
@@ -243,12 +235,8 @@ func TestStartVideoDBAsync_DBReadyBeforeBuildMux_WorkerStillStarts(t *testing.T)
 	}
 
 	// The worker must end up started even though EnableVideoDB fired before
-	// the worker existed. Poll briefly: StartOnce (if reached) launches
-	// synchronously, but allow a short grace window for the latch to fire.
-	started := pollUntil(2*time.Second, 20*time.Millisecond, func() bool {
-		return s.worker.started.Load()
-	})
-	if !started {
+	// the worker existed. buildMux fires the deferred start synchronously.
+	if !s.worker.started.Load() {
 		t.Error("worker was never started: DB became ready BEFORE buildMux constructed the worker, " +
 			"and the pending start request was lost — this is the main.go ordering race")
 	}

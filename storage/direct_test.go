@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zextras/carbonio-preview-ce/v4/metrics/metricstest"
 )
 
 // newTestClient creates a DirectClient pointing at the given test server URL.
@@ -137,9 +139,9 @@ func TestRetrieveData_ConnectionRefused(t *testing.T) {
 // TestRetrieveData_CtxTimeout verifies that a request whose context deadline
 // fires while the server is hanging maps to ErrUnavailable.
 //
-// The idle window (5s here) is far longer than the ctx deadline (50ms), so the
-// ctx deadline fires first — proving ctx-based cancellation still works
-// independently of the inactivity window.
+// The idle window (5s here) is far longer than the ctx deadline (already
+// expired), so the ctx deadline decides — proving ctx-based cancellation still
+// works independently of the inactivity window.
 func TestRetrieveData_CtxTimeout(t *testing.T) {
 	// Server that never responds (hangs until ctx is cancelled).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +150,7 @@ func TestRetrieveData_CtxTimeout(t *testing.T) {
 	defer srv.Close()
 
 	client := NewDirectClient(srv.URL, "download", "upload", "delete", 5*time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
 	defer cancel()
 	_, err := client.RetrieveData(ctx, "some-id", 1, "files", "")
 	if !errors.Is(err, ErrUnavailable) {
@@ -160,6 +162,8 @@ func TestRetrieveData_CtxTimeout(t *testing.T) {
 // fails with ErrUnavailable when the body stalls for longer than the idle
 // window, even with an unbounded caller ctx.
 func TestRetrieveData_InactivityTimeout_StalledBody(t *testing.T) {
+	ft := installFakeIdleTimer(t)
+	stalled := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
@@ -169,26 +173,24 @@ func TestRetrieveData_InactivityTimeout_StalledBody(t *testing.T) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		// Stall past the idle window without ever finishing the body.
+		close(stalled)
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
-	const fetchTimeout = 150 * time.Millisecond
-	client := NewDirectClient(srv.URL, "download", "upload", "delete", fetchTimeout)
+	client := NewDirectClient(srv.URL, "download", "upload", "delete", 5*time.Second)
 
-	start := time.Now()
+	go func() {
+		<-stalled
+		ft.fire()
+	}()
 	_, err := client.RetrieveData(context.Background(), "some-id", 1, "files", "")
-	elapsed := time.Since(start)
 
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("expected ErrUnavailable from inactivity timeout, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "no data for") {
 		t.Errorf("err = %v, want inactivity message", err)
-	}
-	if elapsed > 2*time.Second {
-		t.Errorf("elapsed = %v, expected the idle window (%v) to bound the request, not hang", elapsed, fetchTimeout)
 	}
 }
 
@@ -380,12 +382,10 @@ func TestRetrieveDataStreaming_404(t *testing.T) {
 }
 
 // TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted verifies that
-// RetrieveDataStreaming does not go through the inactivity helper. A body
-// that trickles in over a duration far longer than the idle window must still
-// be delivered in full (see TestRetrieveData_InactivityTimeout_StalledBody for
-// the buffered path).
+// RetrieveDataStreaming does not go through the inactivity helper. A body is
+// delivered in full even though the fetch timeout has long expired (see
+// TestRetrieveData_InactivityTimeout_StalledBody for the buffered path).
 func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
-	const chunkDelay = 60 * time.Millisecond
 	chunks := []string{"chunk0-", "chunk1-", "chunk2-", "chunk3"}
 	want := strings.Join(chunks, "")
 
@@ -393,14 +393,9 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
 		if flusher != nil {
-			// Flush headers immediately (before any sleep) so Do() returns
-			// promptly and every chunkDelay below happens during the
-			// subsequent io.ReadAll, making the elapsed measurement below
-			// deterministic.
 			flusher.Flush()
 		}
 		for _, c := range chunks {
-			time.Sleep(chunkDelay)
 			_, _ = w.Write([]byte(c))
 			if flusher != nil {
 				flusher.Flush()
@@ -409,10 +404,9 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// fetchTimeout is much shorter than the total time the body takes to
-	// arrive (len(chunks) * chunkDelay). If RetrieveDataStreaming used the
-	// inactivity helper, this transfer would be aborted partway through.
-	const fetchTimeout = 80 * time.Millisecond
+	// If RetrieveDataStreaming used the fetch timeout or the inactivity
+	// helper, this transfer would be aborted.
+	const fetchTimeout = time.Nanosecond
 	client := NewDirectClient(srv.URL, "download", "upload", "delete", fetchTimeout)
 
 	rc, err := client.RetrieveDataStreaming(context.Background(), "node-1", 1, "files", "")
@@ -421,17 +415,12 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 	}
 	defer rc.Close()
 
-	start := time.Now()
 	got, err := io.ReadAll(rc)
-	elapsed := time.Since(start)
 	if err != nil {
-		t.Fatalf("reading streamed body: %v (elapsed %v, fetchTimeout %v)", err, elapsed, fetchTimeout)
+		t.Fatalf("reading streamed body: %v (fetchTimeout %v)", err, fetchTimeout)
 	}
 	if string(got) != want {
 		t.Fatalf("got %q want %q", got, want)
-	}
-	if elapsed < time.Duration(len(chunks))*chunkDelay {
-		t.Errorf("elapsed = %v, want >= %v (chunks should have trickled in over time)", elapsed, time.Duration(len(chunks))*chunkDelay)
 	}
 }
 
@@ -441,11 +430,13 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 // is deliberately large (5s) so that if the read is aborted quickly, it can
 // only be due to ctx cancellation — not a client-side timeout.
 func TestRetrieveDataStreaming_CtxCancel_AbortsDespiteUnboundedTimeout(t *testing.T) {
+	hung := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
+		close(hung)
 		// Hang until the client aborts the connection.
 		<-r.Context().Done()
 	}))
@@ -461,18 +452,12 @@ func TestRetrieveDataStreaming_CtxCancel_AbortsDespiteUnboundedTimeout(t *testin
 	defer rc.Close()
 
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		<-hung
 		cancel()
 	}()
 
-	start := time.Now()
-	_, err = io.ReadAll(rc)
-	elapsed := time.Since(start)
-	if err == nil {
+	if _, err = io.ReadAll(rc); err == nil {
 		t.Fatal("expected read to be aborted by ctx cancellation, got nil error")
-	}
-	if elapsed > 1*time.Second {
-		t.Errorf("elapsed = %v, expected ctx cancellation (~50ms) to abort well before fetchTimeout (5s)", elapsed)
 	}
 }
 
@@ -641,5 +626,175 @@ func TestStoreData_StalledServerFailsOnInactivity(t *testing.T) {
 	}
 	if err := c.Delete(context.Background(), "n", 1, "files", ""); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "no data for") {
 		t.Fatalf("Delete err = %v", err)
+	}
+}
+
+func dependencyCount(t *testing.T, operation, outcome string) float64 {
+	t.Helper()
+	return metricstest.Gather(t).Value("carbonio_preview_dependency_requests_seconds",
+		map[string]string{"dependency": "storage", "operation": operation, "outcome": outcome})
+}
+
+func TestNewDirectClientPreregistersStorageDependency(t *testing.T) {
+	_ = NewDirectClient("http://127.0.0.1:1", "download", "upload", "delete", time.Second)
+	s := metricstest.Gather(t)
+	for _, op := range []string{"download", "upload", "delete"} {
+		for _, out := range []string{"success", "failure"} {
+			if !s.Has("carbonio_preview_dependency_requests_seconds", map[string]string{"dependency": "storage", "operation": op, "outcome": out}) {
+				t.Errorf("storage/%s/%s not preregistered", op, out)
+			}
+		}
+	}
+}
+
+func TestDependencyMetrics_StorageOutcomes(t *testing.T) {
+	var status int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("body"))
+	}))
+	defer srv.Close()
+	c := newTestClient(srv.URL)
+	ctx := context.Background()
+
+	cases := []struct {
+		name      string
+		status    int
+		operation string
+		outcome   string
+		call      func() error
+	}{
+		{"download 200", 200, "download", "success", func() error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err }},
+		{"download 404", 404, "download", "failure", func() error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err }},
+		{"download 500", 500, "download", "failure", func() error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err }},
+		{"stream 200", 200, "download", "success", func() error {
+			rc, err := c.RetrieveDataStreaming(ctx, "n", 1, "files", "")
+			if err == nil {
+				rc.Close()
+			}
+			return err
+		}},
+		{"stream 404", 404, "download", "failure", func() error { _, err := c.RetrieveDataStreaming(ctx, "n", 1, "files", ""); return err }},
+		{"upload 200", 200, "upload", "success", func() error { _, err := c.StoreData(ctx, "n", 1, "files", "", []byte("x")); return err }},
+		{"upload 500", 500, "upload", "failure", func() error { _, err := c.StoreData(ctx, "n", 1, "files", "", []byte("x")); return err }},
+		{"delete 200", 200, "delete", "success", func() error { return c.Delete(ctx, "n", 1, "files", "") }},
+		{"delete 404 is success", 404, "delete", "success", func() error { return c.Delete(ctx, "n", 1, "files", "") }},
+		{"delete 500", 500, "delete", "failure", func() error { return c.Delete(ctx, "n", 1, "files", "") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := dependencyCount(t, tc.operation, tc.outcome)
+			otherOutcome := map[string]string{"success": "failure", "failure": "success"}[tc.outcome]
+			otherBefore := dependencyCount(t, tc.operation, otherOutcome)
+			status = tc.status
+			_ = tc.call()
+			if got := dependencyCount(t, tc.operation, tc.outcome); got != before+1 {
+				t.Errorf("%s/%s count = %v, want %v", tc.operation, tc.outcome, got, before+1)
+			}
+			if got := dependencyCount(t, tc.operation, otherOutcome); got != otherBefore {
+				t.Errorf("%s/%s moved to %v, want %v", tc.operation, otherOutcome, got, otherBefore)
+			}
+		})
+	}
+}
+
+func TestDependencyMetrics_NoAnswerIsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+	c := newTestClient(url)
+	before := dependencyCount(t, "download", "failure")
+	if _, err := c.RetrieveData(context.Background(), "n", 1, "files", ""); err == nil {
+		t.Fatal("want an error from a closed server")
+	}
+	if got := dependencyCount(t, "download", "failure"); got != before+1 {
+		t.Errorf("count = %v, want %v", got, before+1)
+	}
+}
+
+func blockingServer(t *testing.T) (*httptest.Server, <-chan struct{}) {
+	t.Helper()
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	return srv, arrived
+}
+
+func cancelOnArrival(t *testing.T, arrived <-chan struct{}, cancel func()) {
+	t.Helper()
+	go func() {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Error("the request never reached the server")
+		}
+		cancel()
+	}()
+}
+
+func TestDependencyMetrics_AbandonedCallsAreNotRecorded(t *testing.T) {
+	srv, arrived := blockingServer(t)
+	c := newTestClient(srv.URL)
+	calls := map[string]func(ctx context.Context) error{
+		"download": func(ctx context.Context) error { _, err := c.RetrieveData(ctx, "n", 1, "files", ""); return err },
+		"stream": func(ctx context.Context) error {
+			_, err := c.RetrieveDataStreaming(ctx, "n", 1, "files", "")
+			return err
+		},
+		"upload": func(ctx context.Context) error {
+			_, err := c.StoreData(ctx, "n", 1, "files", "", []byte("x"))
+			return err
+		},
+		"delete": func(ctx context.Context) error { return c.Delete(ctx, "n", 1, "files", "") },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			op := map[string]string{"download": "download", "stream": "download", "upload": "upload", "delete": "delete"}[name]
+			before := dependencyCount(t, op, "failure") + dependencyCount(t, op, "success")
+			ctx, cancel := context.WithCancel(context.Background())
+			cancelOnArrival(t, arrived, cancel)
+			if err := call(ctx); err == nil {
+				t.Fatal("want an error")
+			}
+			if got := dependencyCount(t, op, "failure") + dependencyCount(t, op, "success"); got != before {
+				t.Errorf("an abandoned %s was recorded: %v -> %v", name, before, got)
+			}
+		})
+	}
+}
+
+func TestDependencyMetrics_InactivityStallStillCountsAsError(t *testing.T) {
+	srv, _ := blockingServer(t)
+	c := NewDirectClient(srv.URL, "download", "upload", "delete", time.Nanosecond)
+	before := dependencyCount(t, "download", "failure")
+	if _, err := c.RetrieveData(context.Background(), "n", 1, "files", ""); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable", err)
+	}
+	if got := dependencyCount(t, "download", "failure"); got != before+1 {
+		t.Errorf("stall count = %v, want %v", got, before+1)
+	}
+}
+
+func TestDependencyMetrics_StreamingCancelledWithACauseStillCountsAsError(t *testing.T) {
+	srv, arrived := blockingServer(t)
+	c := newTestClient(srv.URL)
+	before := dependencyCount(t, "download", "failure")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancelOnArrival(t, arrived, func() { cancel(errors.New("watchdog")) })
+	if _, err := c.RetrieveDataStreaming(ctx, "n", 1, "files", ""); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := dependencyCount(t, "download", "failure"); got != before+1 {
+		t.Errorf("count = %v, want %v", got, before+1)
 	}
 }

@@ -73,6 +73,7 @@ COPY config/     ./config/
 COPY configdocs/ ./configdocs/
 COPY db/         ./db/
 COPY logging/    ./logging/
+COPY metrics/    ./metrics/
 COPY render/     ./render/
 COPY server/     ./server/
 COPY storage/    ./storage/
