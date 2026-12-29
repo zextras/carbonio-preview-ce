@@ -1,3 +1,15 @@
+## [4.2.0](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.9...v4.2.0) (2026-12-29)
+
+### Features
+
+* [CO-5084] expose preview metrics on /internal/metrics ([#237](https://github.com/zextras/carbonio-preview-ce/issues/237)) ([6381c3d](https://github.com/zextras/carbonio-preview-ce/commit/6381c3de57e1ae8db69f525d09d82df18f3c560d))
+
+### Bug Fixes
+
+* **deps:** update all minor updates ([#189](https://github.com/zextras/carbonio-preview-ce/issues/189)) ([31af602](https://github.com/zextras/carbonio-preview-ce/commit/31af602c728de7c9cfd5e072cb57d5881243bb3f))
+* **deps:** update all patch updates ([#193](https://github.com/zextras/carbonio-preview-ce/issues/193)) ([42e2657](https://github.com/zextras/carbonio-preview-ce/commit/42e26574bd5e8bfd0b47a477d5444a636b844050))
+* resolve the CI-friendly version in the deployed pom ([#228](https://github.com/zextras/carbonio-preview-ce/issues/228)) ([813425e](https://github.com/zextras/carbonio-preview-ce/commit/813425ee5e9d8d2d6cb7c7ecd54ab1a832684b36))
+
 ## [4.1.9](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.8...v4.1.9) (2026-12-10)
 
 ## [4.1.8](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.7...v4.1.8) (2026-12-07)
