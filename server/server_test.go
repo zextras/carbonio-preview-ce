@@ -150,48 +150,36 @@ func startProductionServer(t *testing.T, s *Server) string {
 	return ln.Addr().String()
 }
 
-func TestHandler_BodyBoundedByInactivityNotTotalTime(t *testing.T) {
-	const window = 300 * time.Millisecond
+func startIdleWindowServer(t *testing.T, window time.Duration) (string, *atomic.Int32) {
+	t.Helper()
 	swap(t, &bodyIdleTimeout, func(*config.Config) time.Duration { return window })
-	var renders atomic.Int32
+	renders := &atomic.Int32{}
 	stubRender(t, func([]byte) ([]byte, error) {
 		renders.Add(1)
 		return []byte("rendered"), nil
 	})
-	addr := startProductionServer(t, New(testCfg(), &mockStore{}, nil))
+	return startProductionServer(t, New(testCfg(), &mockStore{}, nil)), renders
+}
 
+func TestHandler_StalledUploadFailsOnTheIdleDeadline(t *testing.T) {
+	addr, renders := startIdleWindowServer(t, time.Nanosecond)
 	body, ct := buildMultipart(t, "file", "img.jpg", bytes.Repeat([]byte("x"), 4096))
 	raw := body.Bytes()
 
-	t.Run("upload trickled slower than the window in total succeeds", func(t *testing.T) {
-		conn := startRequest(t, addr, http.MethodPost, "/preview/image/100x100/", ct, len(raw))
-		const chunks = 8
-		step := (len(raw) + chunks - 1) / chunks
-		for off := 0; off < len(raw); off += step {
-			if _, err := conn.Write(raw[off:min(off+step, len(raw))]); err != nil {
-				t.Fatalf("write: %v", err)
-			}
-			time.Sleep(window / 5)
-		}
-		if resp := readResponse(t, conn); resp.StatusCode != http.StatusOK {
-			t.Fatalf("status %d, want 200", resp.StatusCode)
-		}
-	})
+	conn := startRequest(t, addr, http.MethodPost, "/preview/image/100x100/", ct, len(raw))
+	if _, err := conn.Write(raw[:len(raw)/2]); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if resp := readResponse(t, conn); resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("status %d, want 422 (multipart read failed on the idle deadline)", resp.StatusCode)
+	}
+	if renders.Load() != 0 {
+		t.Error("render ran for a stalled upload")
+	}
+}
 
-	t.Run("upload stalled longer than the window fails", func(t *testing.T) {
-		before := renders.Load()
-		conn := startRequest(t, addr, http.MethodPost, "/preview/image/100x100/", ct, len(raw))
-		if _, err := conn.Write(raw[:len(raw)/2]); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		if resp := readResponse(t, conn); resp.StatusCode != http.StatusUnprocessableEntity {
-			t.Fatalf("status %d, want 422 (multipart read failed on the idle deadline)", resp.StatusCode)
-		}
-		if renders.Load() != before {
-			t.Error("render ran for a stalled upload")
-		}
-	})
-
+func TestHandler_UnreadStalledBodyIsStillAnswered(t *testing.T) {
+	addr, _ := startIdleWindowServer(t, time.Nanosecond)
 	for _, tc := range []struct {
 		name, method, path string
 		want               int
@@ -208,6 +196,45 @@ func TestHandler_BodyBoundedByInactivityNotTotalTime(t *testing.T) {
 				t.Fatalf("status %d, want %d", resp.StatusCode, tc.want)
 			}
 		})
+	}
+}
+
+type readDeadlineRecorder struct {
+	http.ResponseWriter
+	deadlines []time.Time
+}
+
+func (d *readDeadlineRecorder) SetReadDeadline(t time.Time) error {
+	d.deadlines = append(d.deadlines, t)
+	return nil
+}
+
+func TestHandler_BodyDeadlineIsRearmedOnEveryRead(t *testing.T) {
+	const reads = 8
+	rec := &readDeadlineRecorder{ResponseWriter: httptest.NewRecorder()}
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", reads)))
+	var seen int
+	h := withBodyIdleDeadline(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, 1)
+		for {
+			n, err := r.Body.Read(buf)
+			seen += n
+			if err != nil {
+				return
+			}
+		}
+	}), time.Hour)
+	h.ServeHTTP(rec, req)
+	if seen != reads {
+		t.Fatalf("read %d bytes, want %d", seen, reads)
+	}
+	if len(rec.deadlines) < reads+1 {
+		t.Fatalf("deadline armed %d times, want at least once per read (%d) plus the initial one", len(rec.deadlines), reads+1)
+	}
+	for i := 1; i < len(rec.deadlines); i++ {
+		if rec.deadlines[i].Before(rec.deadlines[i-1]) {
+			t.Fatalf("deadline moved backwards at read %d", i)
+		}
 	}
 }
 

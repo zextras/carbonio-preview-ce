@@ -67,6 +67,18 @@ var readIdleTimeout = 60 * time.Second
 // This is a package variable so tests can override it without config/KV knobs.
 var heartbeatInterval = 60 * time.Second
 
+type idleTimer interface {
+	Reset(time.Duration) bool
+	Stop() bool
+}
+
+var newIdleTimer = func(d time.Duration, f func()) idleTimer { return time.AfterFunc(d, f) }
+
+var newHeartbeatTicker = func(d time.Duration) (<-chan time.Time, func()) {
+	tk := time.NewTicker(d)
+	return tk.C, tk.Stop
+}
+
 // extractCeiling is the maximum time allowed for the POST-DOWNLOAD local stages
 // (codec probe + first-frame extract).  These stages operate on a LOCAL
 // temp file: decoding a single frame is file-size- and network-independent and
@@ -90,11 +102,11 @@ var errDownloadStalled = errors.New("source download stalled")
 // Call Close to stop the timer and release resources.
 type idleReadCloser struct {
 	rc      io.ReadCloser
-	timer   *time.Timer
+	timer   idleTimer
 	timeout time.Duration
 }
 
-func newIdleReadCloser(rc io.ReadCloser, timeout time.Duration, timer *time.Timer) *idleReadCloser {
+func newIdleReadCloser(rc io.ReadCloser, timeout time.Duration, timer idleTimer) *idleReadCloser {
 	timer.Reset(timeout)
 	return &idleReadCloser{rc: rc, timer: timer, timeout: timeout}
 }
@@ -512,7 +524,7 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	// wall-clock time, not on bytes transferred.
 	dlCtx, dlCancelCause := context.WithCancelCause(ctx)
 	dlCancel := func() { dlCancelCause(nil) }
-	idleTimer := time.AfterFunc(readIdleTimeout, func() { dlCancelCause(errDownloadStalled) })
+	idleTimer := newIdleTimer(readIdleTimeout, func() { dlCancelCause(errDownloadStalled) })
 	rc, err := w.deps.Store.RetrieveDataStreaming(dlCtx, row.FileID, row.Version, row.ServiceType, row.OwnerID)
 	if err != nil {
 		idleTimer.Stop()
@@ -557,11 +569,11 @@ func (w *VideoWorker) attempt(ctx context.Context, row db.VideoPreview) {
 	stopHB := sync.OnceFunc(func() { close(hbStop) })
 	defer stopHB()
 	go func() {
-		ticker := time.NewTicker(heartbeatInterval)
-		defer ticker.Stop()
+		ticks, stopTicker := newHeartbeatTicker(heartbeatInterval)
+		defer stopTicker()
 		for {
 			select {
-			case <-ticker.C:
+			case <-ticks:
 				if herr := w.db().Heartbeat(ctx, row.FileID, row.Version, w.instanceID); herr != nil {
 					slog.Warn("VideoWorker: download heartbeat failed (non-fatal)", "err", herr,
 						"file_id", row.FileID, "version", row.Version)

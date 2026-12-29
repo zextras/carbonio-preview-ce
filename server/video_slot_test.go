@@ -232,7 +232,7 @@ func TestVideoSlot(t *testing.T) {
 	})
 
 	t.Run("waiting_for_the_slot_keeps_heartbeating", func(t *testing.T) {
-		swap(t, &heartbeatInterval, 5*time.Millisecond)
+		ticks := installManualHeartbeat(t)
 		stubSupportedCodec(t)
 		store := newEOFStore()
 		w := slotWorker(st, store, 1)
@@ -242,14 +242,19 @@ func TestVideoSlot(t *testing.T) {
 
 		done := runAttempt(ctx, w, row)
 		store.waitEOF(t, 1)
-		seen := map[time.Time]struct{}{}
-		eventually(t, "claimed_at refreshed three times while waiting for the slot", func() bool {
+		prev := time.Time{}
+		if r, _ := st.Find(ctx, id, 1); r != nil && r.ClaimedAt != nil {
+			prev = *r.ClaimedAt
+		}
+		for i := 0; i < 3; i++ {
+			sendTick(t, ticks)
+			sendTick(t, ticks)
 			r, _ := st.Find(ctx, id, 1)
-			if r != nil && r.ClaimedAt != nil {
-				seen[*r.ClaimedAt] = struct{}{}
+			if r == nil || r.ClaimedAt == nil || !r.ClaimedAt.After(prev) {
+				t.Fatalf("claimed_at not refreshed by heartbeat %d while waiting for the slot", i+1)
 			}
-			return len(seen) >= 4
-		})
+			prev = *r.ClaimedAt
+		}
 		if r, _ := st.Find(ctx, id, 1); r.Status != db.StatusGenerating || r.Attempts != 0 {
 			t.Fatalf("waiting row: status=%s attempts=%d, want GENERATING/0", r.Status, r.Attempts)
 		}

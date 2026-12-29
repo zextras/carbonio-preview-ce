@@ -20,6 +20,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -28,7 +29,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/zextras/carbonio-preview-ce/v4/cache"
 	"github.com/zextras/carbonio-preview-ce/v4/db"
@@ -146,18 +146,10 @@ func startVideoPostgresWithDSN(t *testing.T) (*db.Store, string) {
 		pgUser, pgPass, hostPort, pgDB)
 
 	ctx := context.Background()
-	var store *db.Store
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		st, serr := db.New(ctx, dsn, db.PoolConfig{MaxConns: 5})
-		if serr == nil {
-			store = st
-			break
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	if store == nil {
-		t.Fatalf("postgres not ready after 30s (DSN: %s)", dsn)
+	waitPostgresReady(t, containerID)
+	store, serr := db.New(ctx, dsn, db.PoolConfig{MaxConns: 5})
+	if serr != nil {
+		t.Fatalf("postgres not usable (DSN: %s): %v", dsn, serr)
 	}
 	t.Cleanup(store.Close)
 
@@ -709,4 +701,26 @@ func TestAttempt_Transient_AtCap_MarksFailed(t *testing.T) {
 	if after.Status != db.StatusFailed {
 		t.Errorf("status: got %q, want FAILED (cap %d reached)", after.Status, maxAttempts)
 	}
+}
+
+func waitPostgresReady(t *testing.T, containerID string) {
+	t.Helper()
+	cmd := exec.Command("docker", "logs", "-f", containerID)
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("docker logs: %v", err)
+	}
+	go func() { _ = cmd.Wait(); _ = pw.Close() }()
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	ready := 0
+	sc := bufio.NewScanner(pr)
+	for sc.Scan() {
+		if strings.Contains(sc.Text(), "database system is ready to accept connections") {
+			if ready++; ready == 2 {
+				return
+			}
+		}
+	}
+	t.Fatal("postgres container exited before becoming ready")
 }

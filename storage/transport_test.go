@@ -11,11 +11,50 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 const testIdle = 300 * time.Millisecond
+
+type fakeIdleTimer struct {
+	mu     sync.Mutex
+	f      func()
+	resets int
+	stops  int
+}
+
+func (f *fakeIdleTimer) Reset(time.Duration) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resets++
+	return true
+}
+
+func (f *fakeIdleTimer) Stop() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stops++
+	return true
+}
+
+func (f *fakeIdleTimer) fire() { f.f() }
+
+func (f *fakeIdleTimer) resetCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.resets
+}
+
+func installFakeIdleTimer(t *testing.T) *fakeIdleTimer {
+	t.Helper()
+	ft := &fakeIdleTimer{}
+	prev := newIdleTimer
+	newIdleTimer = func(_ time.Duration, f func()) idleTimer { ft.f = f; return ft }
+	t.Cleanup(func() { newIdleTimer = prev })
+	return ft
+}
 
 func doReq(t *testing.T, ctx context.Context, srv *httptest.Server, method string, body io.Reader) (*http.Response, error) {
 	t.Helper()
@@ -33,33 +72,34 @@ func TestNewTransport(t *testing.T) {
 	}
 }
 
-func TestDoWithInactivity_SlowButFlowingBodySucceeds(t *testing.T) {
+func TestDoWithInactivity_FlowingBodyKeepsResettingTheTimer(t *testing.T) {
+	ft := installFakeIdleTimer(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f := w.(http.Flusher)
 		for i := 0; i < 8; i++ {
 			_, _ = w.Write([]byte("x"))
 			f.Flush()
-			time.Sleep(testIdle / 4)
 		}
 	}))
 	defer srv.Close()
 
-	start := time.Now()
 	resp, err := doReq(t, context.Background(), srv, http.MethodGet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	afterHeaders := ft.resetCount()
 	got, err := io.ReadAll(resp.Body)
 	if err != nil || len(got) != 8 {
 		t.Fatalf("got %d bytes, err %v", len(got), err)
 	}
-	if time.Since(start) <= testIdle {
-		t.Fatalf("transfer should outlast the idle window")
+	if ft.resetCount() <= afterHeaders {
+		t.Fatalf("body progress did not reset the inactivity timer")
 	}
 }
 
 func TestDoWithInactivity_StalledBodyFails(t *testing.T) {
+	ft := installFakeIdleTimer(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("x"))
 		w.(http.Flusher).Flush()
@@ -72,6 +112,7 @@ func TestDoWithInactivity_StalledBodyFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	ft.fire()
 	_, err = io.ReadAll(resp.Body)
 	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "no data for") {
 		t.Fatalf("err = %v", err)
@@ -79,33 +120,29 @@ func TestDoWithInactivity_StalledBodyFails(t *testing.T) {
 }
 
 func TestDoWithInactivity_DelayedHeadersFail(t *testing.T) {
+	ft := installFakeIdleTimer(t)
+	arrived := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
-	_, err := doReq(t, context.Background(), srv, http.MethodGet, nil)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := doReq(t, context.Background(), srv, http.MethodGet, nil)
+		errCh <- err
+	}()
+	<-arrived
+	ft.fire()
+	err := <-errCh
 	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "no data for") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-type slowReader struct {
-	left  int
-	pause time.Duration
-}
-
-func (r *slowReader) Read(p []byte) (int, error) {
-	if r.left == 0 {
-		return 0, io.EOF
-	}
-	time.Sleep(r.pause)
-	r.left--
-	p[0] = 'x'
-	return 1, nil
-}
-
-func TestDoWithInactivity_SlowRequestBodySucceeds(t *testing.T) {
+func TestDoWithInactivity_RequestBodyProgressResetsTheTimer(t *testing.T) {
+	ft := installFakeIdleTimer(t)
 	const total = 8
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got, _ := io.ReadAll(r.Body)
@@ -115,8 +152,7 @@ func TestDoWithInactivity_SlowRequestBodySucceeds(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	start := time.Now()
-	resp, err := doReq(t, context.Background(), srv, http.MethodPut, &slowReader{left: total, pause: testIdle / 4})
+	resp, err := doReq(t, context.Background(), srv, http.MethodPut, strings.NewReader(strings.Repeat("x", total)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,19 +160,21 @@ func TestDoWithInactivity_SlowRequestBodySucceeds(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if time.Since(start) <= testIdle {
-		t.Fatalf("upload should outlast the idle window")
+	if ft.resetCount() < 2 {
+		t.Fatalf("upload progress did not reset the inactivity timer (resets=%d)", ft.resetCount())
 	}
 }
 
 func TestDoWithInactivity_CallerCancelIsNotInactivity(t *testing.T) {
+	arrived := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(testIdle/10, cancel)
+	go func() { <-arrived; cancel() }()
 	_, err := doReq(t, ctx, srv, http.MethodGet, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)

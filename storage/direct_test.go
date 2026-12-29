@@ -139,9 +139,9 @@ func TestRetrieveData_ConnectionRefused(t *testing.T) {
 // TestRetrieveData_CtxTimeout verifies that a request whose context deadline
 // fires while the server is hanging maps to ErrUnavailable.
 //
-// The idle window (5s here) is far longer than the ctx deadline (50ms), so the
-// ctx deadline fires first — proving ctx-based cancellation still works
-// independently of the inactivity window.
+// The idle window (5s here) is far longer than the ctx deadline (already
+// expired), so the ctx deadline decides — proving ctx-based cancellation still
+// works independently of the inactivity window.
 func TestRetrieveData_CtxTimeout(t *testing.T) {
 	// Server that never responds (hangs until ctx is cancelled).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +150,7 @@ func TestRetrieveData_CtxTimeout(t *testing.T) {
 	defer srv.Close()
 
 	client := NewDirectClient(srv.URL, "download", "upload", "delete", 5*time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
 	defer cancel()
 	_, err := client.RetrieveData(ctx, "some-id", 1, "files", "")
 	if !errors.Is(err, ErrUnavailable) {
@@ -162,6 +162,8 @@ func TestRetrieveData_CtxTimeout(t *testing.T) {
 // fails with ErrUnavailable when the body stalls for longer than the idle
 // window, even with an unbounded caller ctx.
 func TestRetrieveData_InactivityTimeout_StalledBody(t *testing.T) {
+	ft := installFakeIdleTimer(t)
+	stalled := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
@@ -171,26 +173,24 @@ func TestRetrieveData_InactivityTimeout_StalledBody(t *testing.T) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		// Stall past the idle window without ever finishing the body.
+		close(stalled)
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
-	const fetchTimeout = 150 * time.Millisecond
-	client := NewDirectClient(srv.URL, "download", "upload", "delete", fetchTimeout)
+	client := NewDirectClient(srv.URL, "download", "upload", "delete", 5*time.Second)
 
-	start := time.Now()
+	go func() {
+		<-stalled
+		ft.fire()
+	}()
 	_, err := client.RetrieveData(context.Background(), "some-id", 1, "files", "")
-	elapsed := time.Since(start)
 
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("expected ErrUnavailable from inactivity timeout, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "no data for") {
 		t.Errorf("err = %v, want inactivity message", err)
-	}
-	if elapsed > 2*time.Second {
-		t.Errorf("elapsed = %v, expected the idle window (%v) to bound the request, not hang", elapsed, fetchTimeout)
 	}
 }
 
@@ -382,12 +382,10 @@ func TestRetrieveDataStreaming_404(t *testing.T) {
 }
 
 // TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted verifies that
-// RetrieveDataStreaming does not go through the inactivity helper. A body
-// that trickles in over a duration far longer than the idle window must still
-// be delivered in full (see TestRetrieveData_InactivityTimeout_StalledBody for
-// the buffered path).
+// RetrieveDataStreaming does not go through the inactivity helper. A body is
+// delivered in full even though the fetch timeout has long expired (see
+// TestRetrieveData_InactivityTimeout_StalledBody for the buffered path).
 func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
-	const chunkDelay = 60 * time.Millisecond
 	chunks := []string{"chunk0-", "chunk1-", "chunk2-", "chunk3"}
 	want := strings.Join(chunks, "")
 
@@ -395,14 +393,9 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
 		if flusher != nil {
-			// Flush headers immediately (before any sleep) so Do() returns
-			// promptly and every chunkDelay below happens during the
-			// subsequent io.ReadAll, making the elapsed measurement below
-			// deterministic.
 			flusher.Flush()
 		}
 		for _, c := range chunks {
-			time.Sleep(chunkDelay)
 			_, _ = w.Write([]byte(c))
 			if flusher != nil {
 				flusher.Flush()
@@ -411,10 +404,9 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// fetchTimeout is much shorter than the total time the body takes to
-	// arrive (len(chunks) * chunkDelay). If RetrieveDataStreaming used the
-	// inactivity helper, this transfer would be aborted partway through.
-	const fetchTimeout = 80 * time.Millisecond
+	// If RetrieveDataStreaming used the fetch timeout or the inactivity
+	// helper, this transfer would be aborted.
+	const fetchTimeout = time.Nanosecond
 	client := NewDirectClient(srv.URL, "download", "upload", "delete", fetchTimeout)
 
 	rc, err := client.RetrieveDataStreaming(context.Background(), "node-1", 1, "files", "")
@@ -423,17 +415,12 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 	}
 	defer rc.Close()
 
-	start := time.Now()
 	got, err := io.ReadAll(rc)
-	elapsed := time.Since(start)
 	if err != nil {
-		t.Fatalf("reading streamed body: %v (elapsed %v, fetchTimeout %v)", err, elapsed, fetchTimeout)
+		t.Fatalf("reading streamed body: %v (fetchTimeout %v)", err, fetchTimeout)
 	}
 	if string(got) != want {
 		t.Fatalf("got %q want %q", got, want)
-	}
-	if elapsed < time.Duration(len(chunks))*chunkDelay {
-		t.Errorf("elapsed = %v, want >= %v (chunks should have trickled in over time)", elapsed, time.Duration(len(chunks))*chunkDelay)
 	}
 }
 
@@ -443,11 +430,13 @@ func TestRetrieveDataStreaming_ExceedsFetchTimeout_NotAborted(t *testing.T) {
 // is deliberately large (5s) so that if the read is aborted quickly, it can
 // only be due to ctx cancellation — not a client-side timeout.
 func TestRetrieveDataStreaming_CtxCancel_AbortsDespiteUnboundedTimeout(t *testing.T) {
+	hung := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
+		close(hung)
 		// Hang until the client aborts the connection.
 		<-r.Context().Done()
 	}))
@@ -463,18 +452,12 @@ func TestRetrieveDataStreaming_CtxCancel_AbortsDespiteUnboundedTimeout(t *testin
 	defer rc.Close()
 
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		<-hung
 		cancel()
 	}()
 
-	start := time.Now()
-	_, err = io.ReadAll(rc)
-	elapsed := time.Since(start)
-	if err == nil {
+	if _, err = io.ReadAll(rc); err == nil {
 		t.Fatal("expected read to be aborted by ctx cancellation, got nil error")
-	}
-	if elapsed > 1*time.Second {
-		t.Errorf("elapsed = %v, expected ctx cancellation (~50ms) to abort well before fetchTimeout (5s)", elapsed)
 	}
 }
 

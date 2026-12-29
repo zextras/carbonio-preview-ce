@@ -137,6 +137,8 @@ func TestPDFMultiThreadedPool_E2E(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	errCh := make(chan error, concurrency)
+	recoveredCh := make(chan struct{})
+	var recoveredOnce sync.Once
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
 		wg.Add(1)
@@ -157,28 +159,23 @@ func TestPDFMultiThreadedPool_E2E(t *testing.T) {
 					errCh <- fmt.Errorf("empty PDFSlice result")
 					return
 				}
+				if len(findChildPIDs(t, myPID)) >= poolSize {
+					recoveredOnce.Do(func() { close(recoveredCh) })
+				}
 			}
 		}()
 	}
 
-	// Poll for full recovery while the load runs.
 	const respawnTimeout = 25 * time.Second
-	const pollInterval = 200 * time.Millisecond
-	deadline := time.Now().Add(respawnTimeout)
 	recovered := false
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-errCh:
-			close(stop)
-			wg.Wait()
-			t.Fatalf("PDFSlice failed under post-kill load: %v", err)
-		default:
-		}
-		if len(findChildPIDs(t, myPID)) >= poolSize {
-			recovered = true
-			break
-		}
-		time.Sleep(pollInterval)
+	select {
+	case err := <-errCh:
+		close(stop)
+		wg.Wait()
+		t.Fatalf("PDFSlice failed under post-kill load: %v", err)
+	case <-recoveredCh:
+		recovered = true
+	case <-time.After(respawnTimeout):
 	}
 	close(stop)
 	wg.Wait()
