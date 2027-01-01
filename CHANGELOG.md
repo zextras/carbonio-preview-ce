@@ -1,3 +1,5 @@
+## [4.2.1](https://github.com/zextras/carbonio-preview-ce/compare/v4.2.0...v4.2.1) (2027-01-01)
+
 ## [4.2.0](https://github.com/zextras/carbonio-preview-ce/compare/v4.1.9...v4.2.0) (2026-12-29)
 
 ### Features
